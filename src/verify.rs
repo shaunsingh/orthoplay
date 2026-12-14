@@ -28,7 +28,7 @@ pub fn verify_site(
     let css = fs::read_to_string(&css_path).map_err(|e| e.to_string())?;
     let cname = fs::read_to_string(dist.join("CNAME")).map_err(|e| e.to_string())?;
 
-    let checks: [(&str, bool); 22] = [
+    let checks: [(&str, bool); 24] = [
         ("sentry stripped", !html.contains("sentry.io")),
         ("html points to versioned js", html.contains(&report.js_url)),
         ("html points to versioned css", html.contains(&report.css_url)),
@@ -39,6 +39,8 @@ pub fn verify_site(
         ("dead te-id login screens dropped from lobby", !js.contains("new Orthoplay.Lobby.First.Login") && !js.contains("new Orthoplay.Lobby.CreateTeId")),
         ("player exposes widget refs & media session", js.contains("this.play=new Orthoplay.Player.Play") && js.contains("navigator.mediaSession")),
         ("key manager guards modifier keys", js.contains("if(t.metaKey||t.ctrlKey||t.altKey)return")),
+        ("vol-number sonos sync toggle & optimistic mute", js.contains("window.orthoplay_sonos=") && js.contains("this.toggleMute=mToggle")),
+        ("mobile corner mute hitbox & interacting knob transition", css.contains("min-width:116px;padding-left:44px") && css.contains("div.player div.player-volume.interacting #knob{transition:none}")),
         ("no scroll-wheel volume listener", !js.contains(r#"addEventListener("wheel""#)),
         ("state[i] ref error removed", !js.contains("state[i]")),
         ("cookie spacer suppressed", !js.contains(r#"dispatchEvent("show-cookie-bar",!0)"#)),

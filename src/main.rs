@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use orthoplay::{fetch, manifest, patch, patches, serve, verify};
+use orthoplay::{bridge, fetch, manifest, patch, patches, serve, verify};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,13 @@ enum Cmd {
     Serve {
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: String,
+    },
+    /// run local cors relay for synced sonos group volume/mute
+    Bridge {
+        #[arg(long, default_value = "0.0.0.0:8089")]
+        bind: String,
+        #[arg(long)]
+        sonos: Option<String>,
     },
 }
 
@@ -71,6 +78,9 @@ fn main() {
         Cmd::Diff => print_patch_table(&upstream),
         Cmd::Serve { bind } => orthoplay::build_site(&upstream, &dist)
             .and_then(|_| serve::serve_dir(&bind, &dist).map_err(|e| format!("serve: {e}"))),
+        Cmd::Bridge { bind, sonos } => {
+            bridge::serve_bridge(&bind, sonos).map_err(|e| format!("bridge: {e}"))
+        }
     };
 
     if let Err(e) = res {

@@ -406,8 +406,34 @@ globalThis.svgUtils = function () {
   wheel.volume = 30;
   $.dispatchEvent("volumeUpdated", 20, 0);
   assert(wheel.volume === 30 && wheel.incoming_volume === 20, "mid-drag volume defers");
-
   wheel.dragEnd();
+
+  // dragEnd flushes queued volume delta immediately + vol-number hit toggles sonos sync
+  sentVol = [];
+  var fetched = [];
+  globalThis.fetch = function (url, opts) {
+    fetched.push({ url: url, body: opts && opts.body });
+    return Promise.resolve({ ok: true });
+  };
+  wheel.dragStart({ clientX: 280, clientY: 160 });
+  wheel.change_by(2); // leading send
+  wheel.change_by(3); // queued
+  wheel.dragEnd();    // must flush 3 immediately
+  assert(sentVol.join(",") === "2,3", "dragEnd flushes queued volume delta immediately: " + sentVol);
+
+  // tapping volume number toggles OD-11 only <-> OD-11 + all Sonos sync
+  assert(wheel._volhit && typeof wheel._volhit.onclick === "function", "volume number hit-rect mounted");
+  window.orthoplay_sonos.setUrl("http://192.0.2.50:8089");
+  wheel._volhit.onclick({ stopPropagation: function () {} });
+  assert(window.orthoplay_sonos.enabled === true, "tapping volume number enables sonos sync");
+  assert(wheel._voltext.elm.textContent.indexOf("+all") !== -1, "volume text shows +all when synced");
+  wheel.change_by(2);
+  assert(fetched.some(function (f) { return f.url === "http://192.0.2.50:8089/sonos/volume" && f.body === "2"; }), "synced wheel posts delta to sonos bridge");
+  wheel._volhit.onclick({ stopPropagation: function () {} });
+  assert(window.orthoplay_sonos.enabled === false, "second tap returns to OD-11 only");
+  assert(wheel._voltext.elm.textContent.indexOf("+all") === -1, "volume text drops +all when unsynced");
+  delete globalThis.fetch;
+
   print("PASS: testOrthoremoteGuards");
 })();
 
@@ -628,18 +654,20 @@ globalThis.svgUtils = function () {
   assert($(document.body).hasClass("fit-view"), "second click restores fit view");
   assert(localStorage.getItem("orthoplay_view") === "fit", "persists fit view");
 
-  // shift-click on desktop (or normal tap on mobile <= 800px) toggles speaker mute
+  // shift-click on desktop (or normal tap on mobile <= 800px) optimistically toggles mute & unmute
   var muteSent = [];
   globalThis.client = {
     speaker_set_mute_state: function (mac, m) { muteSent.push(mac + ":" + m); },
   };
   tb._view_link.onclick({ shiftKey: true, stopPropagation: function () {} });
-  assert(muteSent.join(",") === "001122334455:true", "shift-click toggles mute on desktop");
+  assert(muteSent.join(",") === "001122334455:true", "shift-click mutes on desktop");
+  assert($(tb._view_icon).hasClass("muted"), "optimistic mute turns left square red immediately");
   assert($(document.body).hasClass("fit-view"), "shift-click does not flip fit-view");
   globalThis.innerWidth = 390;
   try {
     tb._view_link.onclick({ stopPropagation: function () {} });
-    assert(muteSent.length === 2, "mobile tap on top-right squares toggles mute");
+    assert(muteSent.join(",") === "001122334455:true,001122334455:false", "mobile tap unmutes reliably without waiting for ws echo");
+    assert(!$(tb._view_icon).hasClass("muted"), "optimistic unmute clears red square immediately");
   } finally {
     globalThis.innerWidth = 1280;
   }
