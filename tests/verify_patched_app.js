@@ -553,4 +553,72 @@ globalThis.svgUtils = function () {
   print("PASS: testInstallBackNavigation");
 })();
 
+(function testToolbarStatusSquaresAndFitView() {
+  localStorage.removeItem("orthoplay_view");
+  var lobbyClicks = 0;
+  var resizeCount = 0;
+  var cmListeners = {};
+  $.subscribeEvent("windowResize", function () { resizeCount++; });
+
+  var activeSpeaker = { mac: "001122334455", group_id: "g1", muted: false };
+  var fakeRoot = {
+    is_phonegap: false,
+    showLobby: function () { lobbyClicks++; },
+    connection_manager: {
+      active_speaker: activeSpeaker,
+      groups: { g1: { speakers: { "001122334455": activeSpeaker } } },
+      bindEvent: function (ev, ctx, fn) {
+        (cmListeners[ev] = cmListeners[ev] || []).push(fn.bind(ctx));
+      },
+      scanner: { bindEvent: function () {} },
+    },
+  };
+
+  var tb = new Orthoplay.Player.Toolbar(fakeRoot, "orthoplay", false);
+  tb.html();
+
+  // fit-view enabled by default
+  assert($(document.body).hasClass("fit-view"), "fit-view on by default");
+  assert(tb._view_icon && tb._view_link && typeof tb._view_link.onclick === "function", "top-right view-link mounted");
+  assert(!$(tb._view_icon).hasClass("muted"), "left square starts unmuted gray");
+  assert(!$(tb._view_icon).hasClass("spotify"), "right square starts non-spotify gray");
+
+  // click toggles fit <-> full, stops propagation (does not open lobby), persists to localStorage
+  var stopped = false;
+  tb._view_link.onclick({ stopPropagation: function () { stopped = true; } });
+  assert(stopped && lobbyClicks === 0, "view toggle stops propagation");
+  assert(!$(document.body).hasClass("fit-view"), "click switches to full view");
+  assert(localStorage.getItem("orthoplay_view") === "full", "persists full view");
+  assert(resizeCount === 1, "dispatches windowResize on toggle");
+
+  tb._view_link.onclick({ stopPropagation: function () {} });
+  assert($(document.body).hasClass("fit-view"), "second click restores fit view");
+  assert(localStorage.getItem("orthoplay_view") === "fit", "persists fit view");
+
+  // mute indicator (left square red when muted, gray when unmuted)
+  activeSpeaker.muted = true;
+  $.dispatchEvent("speaker-state", activeSpeaker);
+  assert($(tb._view_icon).hasClass("muted"), "left square turns muted red");
+  activeSpeaker.muted = false;
+  $.dispatchEvent("speaker-state", activeSpeaker);
+  assert(!$(tb._view_icon).hasClass("muted"), "left square returns gray when unmuted");
+
+  // spotify connect indicator (right square spotify green only on source.id === 1)
+  $.dispatchEvent("source-changed", { id: 1, name: "Spotify" }, false);
+  assert($(tb._view_icon).hasClass("spotify"), "right square turns spotify green on source 1");
+  $.dispatchEvent("source-changed", { id: 0, name: "AirPlay" }, false);
+  assert(!$(tb._view_icon).hasClass("spotify"), "right square returns gray on AirPlay");
+
+  // both active simultaneously + disconnect clears both
+  activeSpeaker.muted = true;
+  $.dispatchEvent("speaker-state", activeSpeaker);
+  $.dispatchEvent("source-changed", { id: 1, name: "Spotify" }, false);
+  assert($(tb._view_icon).hasClass("muted") && $(tb._view_icon).hasClass("spotify"), "both indicators work simultaneously");
+  fakeRoot.connection_manager.active_speaker = null;
+  (cmListeners["allSpeakersLost"] || []).forEach(function (fn) { fn(); });
+  assert(!$(tb._view_icon).hasClass("muted") && !$(tb._view_icon).hasClass("spotify"), "allSpeakersLost clears both indicators");
+
+  print("PASS: testToolbarStatusSquaresAndFitView");
+})();
+
 print("\nALL PATCHED ORTHOPLAY VERIFICATION TESTS PASSED!");

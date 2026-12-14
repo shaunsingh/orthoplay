@@ -19,23 +19,26 @@ pub fn verify_site(
     dist: &Path,
     js_test_path: &Path,
 ) -> Result<VerifySummary, String> {
-    let _report = crate::build_site(upstream, dist)?;
+    let report = crate::build_site(upstream, dist)?;
 
     let html = fs::read_to_string(dist.join("index.html")).map_err(|e| e.to_string())?;
-    let js = fs::read_to_string(dist.join("assets").join(manifest::UPSTREAM_JS_NAME))
-        .map_err(|e| e.to_string())?;
-    let css = fs::read_to_string(dist.join("assets").join(manifest::UPSTREAM_CSS_NAME))
-        .map_err(|e| e.to_string())?;
+    let js_path = dist.join("assets").join(&report.js_file);
+    let css_path = dist.join("assets").join(&report.css_file);
+    let js = fs::read_to_string(&js_path).map_err(|e| e.to_string())?;
+    let css = fs::read_to_string(&css_path).map_err(|e| e.to_string())?;
     let cname = fs::read_to_string(dist.join("CNAME")).map_err(|e| e.to_string())?;
 
-    let checks: [(&str, bool); 11] = [
+    let checks: [(&str, bool); 14] = [
         ("sentry stripped", !html.contains("sentry.io")),
+        ("html points to hashed js", html.contains(&report.js_file)),
+        ("html points to hashed css", html.contains(&report.css_file)),
         ("fast.fonts.net stripped", !js.contains("fast.fonts.net")),
         ("orthoplay.com/check.js stripped", !js.contains("orthoplay.com/check.js")),
         ("no scroll-wheel volume listener", !js.contains(r#"addEventListener("wheel""#)),
         ("state[i] ref error removed", !js.contains("state[i]")),
         ("cookie spacer suppressed", !js.contains(r#"dispatchEvent("show-cookie-bar",!0)"#)),
         ("header 1px bleed patched", css.contains("top:-2px;left:0;padding-top:2px;background-color:#1a1a1a")),
+        ("fit view & status squares css", css.contains("body.fit-view div.player") && css.contains(".view-icon.muted svg #rect1{fill:#e53935}") && css.contains(".view-icon.spotify svg #rect2{fill:#1db954}")),
         ("no width:intrinsic", !css.contains("width:intrinsic")),
         ("no width:instrinsic", !css.contains("width:instrinsic")),
         ("no -moz-max-content", !css.contains("-moz-max-content")),
@@ -62,8 +65,7 @@ pub fn verify_site(
         }
     }
 
-    let dist_js = dist.join("assets").join(manifest::UPSTREAM_JS_NAME);
-    let (engine, stdout) = run_js_harness(js_test_path, &dist_js)?;
+    let (engine, stdout) = run_js_harness(js_test_path, &js_path)?;
     let runtime_lines = stdout
         .lines()
         .map(str::trim)

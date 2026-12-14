@@ -12,6 +12,7 @@ orthoplay patcher for http://orthoplay.nyoom.engineering
 - restores keyboard shortcuts & fixes orthoremote bugs
 - fixes connectivity/crash bugs & deprecated css (`width:intrinsic`/`instrinsic`)
 - back buttons on install screens + `Esc` navigation
+- top-right two squares: toggle fit-to-screen / full-width view (left square red when muted, right square spotify green on spotify connect)
 - exposes `wifi quality`, `auto sleep`, `max volume`, `standby`, and `svn_rev` in speaker info
 - adds `connect by ip` in info menu & persists last ip in `localStorage`
 

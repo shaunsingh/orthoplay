@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct BuildReport {
+    pub js_file: String,
+    pub css_file: String,
     pub js_sha256: String,
     pub css_sha256: String,
     pub html_sha256: String,
@@ -43,22 +45,25 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
         patch::apply_all(&raw_js, patches::JS_PATCHES).map_err(|e| format!("js patch: {e}"))?;
     let patched_css =
         patch::apply_all(&raw_css, patches::CSS_PATCHES).map_err(|e| format!("css patch: {e}"))?;
-    let patched_html = patch_html_boot(&raw_html)?;
 
-    fs::create_dir_all(dist.join("assets")).map_err(|e| format!("mkdir dist: {e}"))?;
-    let assets_synced = sync_assets_tree(&upstream.join("assets"), &dist.join("assets"))
+    // content-hash patched bundles so 1y browser/edge cache never serves stale code
+    let js_sha256 = fetch::sha256_hex(patched_js.output.as_bytes());
+    let css_sha256 = fetch::sha256_hex(patched_css.output.as_bytes());
+    let js_file = format!("application-{js_sha256}.js");
+    let css_file = format!("application-{css_sha256}.css");
+    let patched_html = patch_html(&raw_html, &js_file, &css_file)?;
+
+    let dist_assets = dist.join("assets");
+    fs::create_dir_all(&dist_assets).map_err(|e| format!("mkdir dist: {e}"))?;
+    let assets_synced = sync_assets_tree(&upstream.join("assets"), &dist_assets)
         .map_err(|e| format!("sync assets: {e}"))?;
+    prune_stale_bundles(&dist_assets, &js_file, &css_file)
+        .map_err(|e| format!("prune stale bundles: {e}"))?;
 
-    write_if_changed(
-        &dist.join("assets").join(manifest::UPSTREAM_JS_NAME),
-        patched_js.output.as_bytes(),
-    )
-    .map_err(|e| format!("write js: {e}"))?;
-    write_if_changed(
-        &dist.join("assets").join(manifest::UPSTREAM_CSS_NAME),
-        patched_css.output.as_bytes(),
-    )
-    .map_err(|e| format!("write css: {e}"))?;
+    write_if_changed(&dist_assets.join(&js_file), patched_js.output.as_bytes())
+        .map_err(|e| format!("write js: {e}"))?;
+    write_if_changed(&dist_assets.join(&css_file), patched_css.output.as_bytes())
+        .map_err(|e| format!("write css: {e}"))?;
     write_if_changed(&dist.join("index.html"), patched_html.as_bytes())
         .map_err(|e| format!("write html: {e}"))?;
     write_if_changed(&dist.join(".nojekyll"), b"").map_err(|e| format!("write .nojekyll: {e}"))?;
@@ -69,8 +74,10 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
     .map_err(|e| format!("write CNAME: {e}"))?;
 
     Ok(BuildReport {
-        js_sha256: fetch::sha256_hex(patched_js.output.as_bytes()),
-        css_sha256: fetch::sha256_hex(patched_css.output.as_bytes()),
+        js_file,
+        css_file,
+        js_sha256,
+        css_sha256,
         html_sha256: fetch::sha256_hex(patched_html.as_bytes()),
         js_spans: patched_js.spans.len(),
         css_spans: patched_css.spans.len(),
@@ -81,7 +88,7 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
     })
 }
 
-pub fn patch_html_boot(raw_html: &str) -> Result<String, String> {
+pub fn patch_html(raw_html: &str, js_file: &str, css_file: &str) -> Result<String, String> {
     let start = raw_html
         .find(manifest::HTML_BOOT_MARKER)
         .ok_or("index.html missing boot script start")?;
@@ -91,11 +98,32 @@ pub fn patch_html_boot(raw_html: &str) -> Result<String, String> {
         .ok_or("index.html missing closing </script>")?;
     let end = start + rel_end + close.len();
 
-    let mut out = String::with_capacity(raw_html.len() + patches::HTML_BOOT_SCRIPT.len());
-    out.push_str(&raw_html[..start]);
+    let head = raw_html[..start]
+        .replacen(manifest::UPSTREAM_JS_NAME, js_file, 1)
+        .replacen(manifest::UPSTREAM_CSS_NAME, css_file, 1);
+
+    let mut out = String::with_capacity(head.len() + patches::HTML_BOOT_SCRIPT.len() + raw_html.len() - end);
+    out.push_str(&head);
     out.push_str(patches::HTML_BOOT_SCRIPT);
     out.push_str(&raw_html[end..]);
     Ok(out)
+}
+
+fn prune_stale_bundles(dir: &Path, keep_js: &str, keep_css: &str) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_bundle = name.starts_with("application-")
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("css"));
+        if is_bundle && name != keep_js && name != keep_css {
+            fs::remove_file(path)?;
+        }
+    }
+    Ok(())
 }
 
 fn read_verified_asset(path: &Path, filename: &str) -> Result<String, String> {
@@ -121,7 +149,11 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::write(path, bytes)
 }
 
-fn collect_static_pairs(src: &Path, dst: &Path, pairs: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<()> {
+fn collect_static_pairs(
+    src: &Path,
+    dst: &Path,
+    pairs: &mut Vec<(PathBuf, PathBuf)>,
+) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let path = entry?.path();
