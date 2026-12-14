@@ -99,8 +99,8 @@ fn run_js_harness(test_file: &Path, dist_js: &Path) -> Result<(String, String), 
         ));
     }
 
-    // linux ci uses node (-e puts script args at argv[1..]); shim jsc globals
-    let wrapper = "const fs=require('fs'),vm=require('vm');globalThis.load=p=>vm.runInThisContext(fs.readFileSync(p,'utf8'),{filename:p});globalThis.print=console.log;const a=process.argv.slice(1);new Function('arguments',fs.readFileSync(a[0],'utf8'))(a.slice(1));";
+    // linux ci uses node; isolate in vm context so lodash doesn't see node's module/exports
+    let wrapper = "const fs=require('fs'),vm=require('vm'),a=process.argv.slice(1);const c=vm.createContext({print:console.log,arguments:a.slice(1),load:p=>vm.runInContext(fs.readFileSync(p,'utf8'),c,{filename:p})});vm.runInContext(fs.readFileSync(a[0],'utf8'),c,{filename:a[0]});";
     let out = Command::new("node")
         .arg("-e")
         .arg(wrapper)
