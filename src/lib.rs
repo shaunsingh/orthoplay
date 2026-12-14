@@ -62,8 +62,6 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
     fs::create_dir_all(&dist_assets).map_err(|e| format!("mkdir dist: {e}"))?;
     let assets_synced = sync_assets_tree(&upstream.join("assets"), &dist_assets)
         .map_err(|e| format!("sync assets: {e}"))?;
-    prune_stale_bundles(&dist_assets, &js_file, &css_file)
-        .map_err(|e| format!("prune stale bundles: {e}"))?;
 
     write_if_changed(&dist_assets.join(&js_file), patched_js.output.as_bytes())
         .map_err(|e| format!("write js: {e}"))?;
@@ -136,34 +134,9 @@ pub fn patch_html(raw_html: &str, js_file: &str, css_file: &str) -> Result<Strin
     Ok(out)
 }
 
-fn prune_stale_bundles(dir: &Path, keep_js: &str, keep_css: &str) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        let is_bundle = name.starts_with("application-")
-            && path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("js") || e.eq_ignore_ascii_case("css"));
-        if is_bundle && name != keep_js && name != keep_css {
-            fs::remove_file(path)?;
-        }
-    }
-    Ok(())
-}
-
 fn read_verified_asset(path: &Path, filename: &str) -> Result<String, String> {
-    let expected = manifest::filename_sha256(filename)
-        .ok_or_else(|| format!("missing sha256 in filename: {filename}"))?;
     let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let actual = fetch::sha256_hex(&bytes);
-    if actual != expected {
-        return Err(format!(
-            "sha256 mismatch for {}: expected {expected}, got {actual}",
-            path.display()
-        ));
-    }
+    fetch::verify_sha256(filename, &bytes)?;
     String::from_utf8(bytes).map_err(|e| format!("utf8 {}: {e}", path.display()))
 }
 

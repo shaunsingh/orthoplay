@@ -28,7 +28,7 @@ pub fn verify_site(
     let css = fs::read_to_string(&css_path).map_err(|e| e.to_string())?;
     let cname = fs::read_to_string(dist.join("CNAME")).map_err(|e| e.to_string())?;
 
-    let checks: [(&str, bool); 24] = [
+    let checks: &[(&str, bool)] = &[
         ("sentry stripped", !html.contains("sentry.io")),
         ("html points to versioned js", html.contains(&report.js_url)),
         ("html points to versioned css", html.contains(&report.css_url)),
@@ -91,44 +91,27 @@ pub fn verify_site(
 }
 
 fn run_js_harness(test_file: &Path, dist_js: &Path) -> Result<(String, String), String> {
-    if Path::new(MACOS_JSC).exists() {
-        let out = Command::new(MACOS_JSC)
-            .arg(test_file)
-            .arg("--")
-            .arg(dist_js)
-            .output()
-            .map_err(|e| format!("spawn jsc: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "jsc failed:\n{}\n{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ));
-        }
-        return Ok((
-            "JavaScriptCore".to_owned(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-        ));
-    }
-
-    // linux ci uses node; isolate in vm context so lodash doesn't see node's module/exports
-    let wrapper = "const fs=require('fs'),vm=require('vm'),a=process.argv.slice(1);const c=vm.createContext({print:console.log,arguments:a.slice(1),load:p=>vm.runInContext(fs.readFileSync(p,'utf8'),c,{filename:p})});vm.runInContext(fs.readFileSync(a[0],'utf8'),c,{filename:a[0]});";
-    let out = Command::new("node")
-        .arg("-e")
-        .arg(wrapper)
-        .arg(test_file)
-        .arg(dist_js)
-        .output()
-        .map_err(|e| format!("spawn node: {e}"))?;
+    let (engine, mut cmd) = if Path::new(MACOS_JSC).exists() {
+        let mut c = Command::new(MACOS_JSC);
+        c.arg(test_file).arg("--").arg(dist_js);
+        ("JavaScriptCore", c)
+    } else {
+        // linux ci uses node; isolate in vm context so lodash doesn't see node's module/exports
+        let wrapper = "const fs=require('fs'),vm=require('vm'),a=process.argv.slice(1);const c=vm.createContext({print:console.log,arguments:a.slice(1),load:p=>vm.runInContext(fs.readFileSync(p,'utf8'),c,{filename:p})});vm.runInContext(fs.readFileSync(a[0],'utf8'),c,{filename:a[0]});";
+        let mut c = Command::new("node");
+        c.arg("-e").arg(wrapper).arg(test_file).arg(dist_js);
+        ("Node.js", c)
+    };
+    let out = cmd.output().map_err(|e| format!("spawn {engine}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "node failed:\n{}\n{}",
+            "{engine} failed:\n{}\n{}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         ));
     }
     Ok((
-        "Node.js".to_owned(),
+        engine.to_owned(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
     ))
 }

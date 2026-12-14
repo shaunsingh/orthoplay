@@ -63,6 +63,8 @@ function makeEl(tag) {
       },
     },
     appendChild: function (c) {
+      var prev = children.indexOf(c);
+      if (prev >= 0) children.splice(prev, 1);
       children.push(c);
       c.parentNode = el;
       return c;
@@ -438,7 +440,8 @@ globalThis.svgUtils = function () {
   wheel.volume = 30;
   wheel._volhit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.enabled === true && syncEvents[syncEvents.length - 1] === true, "tapping volume number enables sonos sync");
-  assert(wheel._voltext.elm.textContent === "30 +all", "volume text keeps +all when synced: " + wheel._voltext.elm.textContent);
+  assert(wheel._voltext.elm.textContent === "30", "volume number stays pure plain 30: " + wheel._voltext.elm.textContent);
+  assert(wheel._allspan && wheel._allspan.textContent === " +all" && wheel._allspan.getAttribute("fill") === "#ff5000" && wheel._voltext.elm.children.indexOf(wheel._allspan) !== -1, "+all tspan renders in KO-II orange #ff5000");
   assert(fetched.length === 1 && fetched[0].url === "http://192.0.2.50:8089/sonos/sync" && fetched[0].body === "30", "enabling sync posts anchor volume to /sonos/sync");
   // rapid volume ticks while /sonos/sync is in flight must serialize & conflate to latest target
   wheel.change_volume(2);
@@ -449,7 +452,7 @@ globalThis.svgUtils = function () {
   inflight.shift()();
   wheel._volhit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.enabled === false && syncEvents[syncEvents.length - 1] === false, "second tap returns to OD-11 only");
-  assert(wheel._voltext.elm.textContent === "35", "volume text drops +all when unsynced: " + wheel._voltext.elm.textContent);
+  assert(wheel._voltext.elm.textContent === "35" && wheel._voltext.elm.children.indexOf(wheel._allspan) === -1, "volume text drops +all tspan when unsynced");
   delete globalThis.fetch;
 
   print("PASS: testOrthoremoteGuards");
@@ -921,23 +924,25 @@ globalThis.svgUtils = function () {
   var activeFn = null;
   globalThis.setInterval = function (fn) { activeFn = fn; return 77; };
   globalThis.clearInterval = function () { activeFn = null; };
-  var vols = [], mutes = [];
+  var deltas = [], mutes = [];
   globalThis.client = {
-    group_set_volume: function (v) { vols.push(v); },
+    group_change_volume: function (d) { deltas.push(d); },
     speaker_set_mute_state: function (m, st) { mutes.push(m + ":" + st); },
   };
   var sp = { mac: "aa:bb:cc", muted: false, box_serial: "S1", mcu_serial: "M1", revision: "1.1.0", ip: "192.0.2.10", ssid: "net", wifi_quality: 90, sleep_enable: false };
   window.orthoplay_fadeMute.apply([sp], true, 32);
   while (activeFn) activeFn();
-  assert(vols[0] < 32 && vols[vols.length - 1] === 0 && vols.length >= 5, "fade-out ramps smoothly down to 0: " + vols);
+  var sumOut = deltas.reduce(function (a, b) { return a + b; }, 0);
+  assert(deltas.length >= 5 && deltas.every(function (d) { return d < 0; }) && sumOut === -32, "fade-out ramps smoothly via group_change_volume deltas summing to -32: " + deltas);
   assert(mutes.join(",") === "aa:bb:cc:true", "hard mute fires after ramp hits 0: " + mutes);
   assert(window.orthoplay_fadeMute.shouldSuppress(0) === true, "suppresses volumeUpdated(0) echo while soft-muted");
 
-  vols = []; mutes = [];
+  deltas = []; mutes = [];
   window.orthoplay_fadeMute.apply([sp], false, 0);
   while (activeFn) activeFn();
+  var sumIn = deltas.reduce(function (a, b) { return a + b; }, 0);
   assert(mutes.join(",") === "aa:bb:cc:false", "hard unmute fires at 0 before fade-in: " + mutes);
-  assert(vols[0] > 0 && vols[vols.length - 1] === 32 && vols.length >= 5, "fade-in ramps smoothly back up to 32: " + vols);
+  assert(deltas.length >= 5 && deltas.every(function (d) { return d > 0; }) && sumIn === 32, "fade-in ramps smoothly via group_change_volume deltas summing to +32: " + deltas);
   globalThis.setInterval = origSetInt;
   globalThis.clearInterval = origClrInt;
 

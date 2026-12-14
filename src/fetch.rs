@@ -10,6 +10,16 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+pub fn verify_sha256(name: &str, bytes: &[u8]) -> Result<(), String> {
+    let expected = manifest::filename_sha256(name)
+        .ok_or_else(|| format!("asset lacks sha256 fingerprint: {name}"))?;
+    let actual = sha256_hex(bytes);
+    if actual != expected {
+        return Err(format!("sha256 mismatch for {name}: expected {expected}, got {actual}"));
+    }
+    Ok(())
+}
+
 pub fn collect_asset_refs(src: &str, out: &mut BTreeSet<String>) {
     for (start, _) in src.match_indices("/assets/") {
         let tail = &src[start..];
@@ -88,25 +98,18 @@ fn fetch_verified_asset(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("bad asset path: {rel_url}"))?;
-    let expected = manifest::filename_sha256(fname)
-        .ok_or_else(|| format!("asset lacks sha256 fingerprint: {fname}"))?;
 
     if !force
         && dest.is_file()
         && let Ok(existing) = fs::read(&dest)
-        && sha256_hex(&existing) == expected
+        && verify_sha256(fname, &existing).is_ok()
     {
         return Ok(());
     }
 
     let url = format!("{}{rel_url}", manifest::UPSTREAM_ORIGIN);
     let bytes = get_bytes(agent, &url)?;
-    let actual = sha256_hex(&bytes);
-    if actual != expected {
-        return Err(format!(
-            "sha256 mismatch for {rel_url}: expected {expected}, got {actual}"
-        ));
-    }
+    verify_sha256(fname, &bytes)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
