@@ -450,8 +450,30 @@ globalThis.svgUtils = function () {
   inflight.shift()();
   assert(fetched.length === 2 && fetched[1].url === "http://192.0.2.50:8089/sonos/volume" && fetched[1].body === "v:35", "conflates in-flight volume changes to latest target v:35");
   inflight.shift()();
+
+  // sync / un-sync button: landscape bottom-left vs portrait top-right, KO-II orange sync -> /sonos/lock, black un-sync -> /sonos/unlock
+  assert(wheel._syncbtn && wheel._synchit, "sync/un-sync button & hit rect mounted");
+  assert(wheel._syncbtn.style.display === "" && wheel._syncbtn.textContent === "sync" && wheel._syncbtn.getAttribute("fill") === "#ff5000", "shows orange sync button when +all enabled");
+  assert(wheel._syncbtn.getAttribute("x") === "11" && wheel._syncbtn.getAttribute("y") === "309", "landscape places sync at bottom-left of wheel");
+  globalThis.innerWidth = 390;
+  $.dispatchEvent("windowResize");
+  assert(wheel._syncbtn.getAttribute("x") === "309" && wheel._syncbtn.getAttribute("y") === "24" && wheel._syncbtn.getAttribute("text-anchor") === "end", "portrait places sync at top-right under squares");
+  globalThis.innerWidth = 1280;
+  $.dispatchEvent("windowResize");
+
+  wheel._synchit.onclick({ stopPropagation: function () {} });
+  assert(window.orthoplay_sonos.locked === true && wheel._syncbtn.textContent === "un-sync" && wheel._syncbtn.getAttribute("fill") === "#1a1a1a", "tapping sync locks exact volume & flips label to un-sync");
+  assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/lock" && fetched[fetched.length - 1].body === "35", "sync posts /sonos/lock with current vol");
+  inflight.shift()();
+
+  wheel._synchit.onclick({ stopPropagation: function () {} });
+  assert(window.orthoplay_sonos.locked === false && wheel._syncbtn.textContent === "sync" && wheel._syncbtn.getAttribute("fill") === "#ff5000", "tapping un-sync restores split & flips back to orange sync");
+  assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/unlock" && fetched[fetched.length - 1].body === "35", "un-sync posts /sonos/unlock with current vol");
+  inflight.shift()();
+
   wheel._volhit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.enabled === false && syncEvents[syncEvents.length - 1] === false, "second tap returns to OD-11 only");
+  assert(wheel._syncbtn.style.display === "none", "hides sync button when +all disabled");
   assert(wheel._voltext.elm.textContent === "35" && wheel._voltext.elm.children.indexOf(wheel._allspan) === -1, "volume text drops +all tspan when unsynced");
   delete globalThis.fetch;
 

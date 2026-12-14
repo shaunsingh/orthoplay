@@ -51,10 +51,16 @@ enum DspOp {
     Trueplay(bool),
 }
 
+enum SyncCmd {
+    Anchor(u8),
+    Lock(u8),
+    Unlock(u8),
+}
+
 // single-flight conflating mailbox: HTTP handlers return <2ms, worker applies only latest target
 #[derive(Default)]
 struct Mailbox {
-    anchor: Option<u8>,
+    cmd: Option<SyncCmd>,
     vol: Option<u8>,
     mute: Option<bool>,
 }
@@ -62,10 +68,12 @@ struct Mailbox {
 struct WorkerState {
     agent: ureq::Agent,
     seed: Option<String>,
-    coords: Vec<Coordinator>,
-    coords_updated: Option<Instant>,
+    topo: Topology,
+    topo_updated: Option<Instant>,
     last_rediscover: Option<Instant>,
+    locked: bool,
     anchors: HashMap<String, Anchor>,
+    saved_split: HashMap<String, Anchor>,
     last_sent: HashMap<String, u8>,
 }
 
@@ -99,9 +107,9 @@ impl Bridge {
         bridge
     }
 
-    fn enqueue_anchor(&self, od_vol: u8) {
+    fn enqueue_cmd(&self, cmd: SyncCmd) {
         let mut m = lock(&self.mbox);
-        m.anchor = Some(od_vol.min(100));
+        m.cmd = Some(cmd);
         m.vol = None;
         self.wake.notify_one();
     }
@@ -164,21 +172,26 @@ fn run_worker(bridge: &Bridge, agent: ureq::Agent, seed: Option<String>) {
     let mut ws = WorkerState {
         agent,
         seed,
-        coords: Vec::new(),
-        coords_updated: None,
+        topo: Topology {
+            coordinators: Vec::new(),
+            players: Vec::new(),
+        },
+        topo_updated: None,
         last_rediscover: None,
+        locked: false,
         anchors: HashMap::new(),
+        saved_split: HashMap::new(),
         last_sent: HashMap::new(),
     };
 
-    if let Ok(coords) = ws.ensure_coords(true) {
-        bridge.set_status_cache(&coords);
+    if let Ok(topo) = ws.ensure_topo(true) {
+        bridge.set_status_cache(&topo.coordinators);
     }
 
     loop {
         let work = {
             let mut m = lock(&bridge.mbox);
-            while m.anchor.is_none() && m.vol.is_none() && m.mute.is_none() {
+            while m.cmd.is_none() && m.vol.is_none() && m.mute.is_none() {
                 m = bridge
                     .wake
                     .wait(m)
@@ -187,11 +200,38 @@ fn run_worker(bridge: &Bridge, agent: ureq::Agent, seed: Option<String>) {
             std::mem::take(&mut *m)
         };
 
-        if let Some(o0) = work.anchor
-            && let Ok(coords) = ws.ensure_coords(true)
-        {
-            bridge.set_status_cache(&coords);
-            ws.capture_anchors(&coords, o0);
+        if let Some(cmd) = work.cmd {
+            match cmd {
+                SyncCmd::Anchor(o0) => {
+                    if let Ok(topo) = ws.ensure_topo(true) {
+                        bridge.set_status_cache(&topo.coordinators);
+                        ws.locked = false;
+                        ws.capture_split(&topo.players, o0);
+                        ws.saved_split.clone_from(&ws.anchors);
+                    }
+                }
+                SyncCmd::Lock(v) => {
+                    if let Ok(topo) = ws.ensure_topo(true) {
+                        bridge.set_status_cache(&topo.coordinators);
+                        // snapshot live per-room split right before flattening to exact v
+                        if !ws.locked {
+                            ws.capture_split(&topo.players, v);
+                            ws.saved_split.clone_from(&ws.anchors);
+                        }
+                        ws.locked = true;
+                        ws.send_players(&topo.players, v, true);
+                    }
+                }
+                SyncCmd::Unlock(v) => {
+                    if let Ok(topo) = ws.ensure_topo(false) {
+                        ws.locked = false;
+                        if !ws.saved_split.is_empty() {
+                            ws.anchors.clone_from(&ws.saved_split);
+                        }
+                        ws.send_players(&topo.players, v, true);
+                    }
+                }
+            }
         }
         if let Some(muted) = work.mute {
             ws.apply_mute(muted, bridge);
@@ -203,42 +243,35 @@ fn run_worker(bridge: &Bridge, agent: ureq::Agent, seed: Option<String>) {
 }
 
 impl WorkerState {
-    fn ensure_coords(&mut self, force: bool) -> Result<Vec<Coordinator>, String> {
+    fn ensure_topo(&mut self, force: bool) -> Result<Topology, String> {
         let fresh_enough = if force {
             self.last_rediscover
                 .is_some_and(|t| t.elapsed() < REDISCOVER_COOLDOWN)
         } else {
-            self.coords_updated.is_some_and(|t| t.elapsed() < CACHE_TTL)
+            self.topo_updated.is_some_and(|t| t.elapsed() < CACHE_TTL)
         };
-        if !self.coords.is_empty() && fresh_enough {
-            return Ok(self.coords.clone());
+        if !self.topo.players.is_empty() && fresh_enough {
+            return Ok(self.topo.clone());
         }
         self.last_rediscover = Some(Instant::now());
-        let hints: Vec<String> = self.coords.iter().map(|c| c.origin.clone()).collect();
+        let hints: Vec<String> = self.topo.players.iter().map(|c| c.origin.clone()).collect();
         let topo = discover_topology(&self.agent, self.seed.as_deref(), &hints)?;
-        self.coords.clone_from(&topo.coordinators);
-        self.coords_updated = Some(Instant::now());
-        Ok(topo.coordinators)
+        self.topo.clone_from(&topo);
+        self.topo_updated = Some(Instant::now());
+        Ok(topo)
     }
 
-    fn capture_anchors(&mut self, coords: &[Coordinator], o0: u8) {
-        let fetched: Vec<(String, Option<u8>)> = coords
+    fn capture_split(&mut self, players: &[Coordinator], o0: u8) {
+        let fetched: Vec<(String, Option<u8>)> = players
             .par_iter()
-            .map(|c| {
-                let s0 = get_group_volume(&self.agent, &c.origin).ok();
-                // snapshot while non-zero so Sonos retains internal room ratios across 0 -> up
-                if s0.is_some_and(|v| v > 0) {
-                    let _ = snapshot_group_volume(&self.agent, &c.origin);
-                }
-                (c.origin.clone(), s0)
-            })
+            .map(|p| (p.origin.clone(), get_player_volume(&self.agent, &p.origin).ok()))
             .collect();
 
         self.anchors.clear();
         self.last_sent.clear();
         for (origin, s0) in fetched {
             let s0 = s0.unwrap_or(o0);
-            // if Sonos starts silent (0), lock 1:1 from 0 so turning up immediately raises Sonos
+            // if a player starts at 0, lock 1:1 from 0 so turning up wakes it immediately
             let anchor = if s0 == 0 {
                 Anchor { o0: 0, s0: 0 }
             } else {
@@ -249,21 +282,16 @@ impl WorkerState {
         }
     }
 
-    fn send_anchored(&mut self, coords: &[Coordinator], v: u8, force: bool) -> bool {
-        if coords.iter().any(|c| !self.anchors.contains_key(&c.origin)) {
-            self.capture_anchors(coords, v);
+    fn send_players(&mut self, players: &[Coordinator], v: u8, force: bool) -> bool {
+        if !self.locked && players.iter().any(|p| !self.anchors.contains_key(&p.origin)) {
+            self.capture_split(players, v);
         }
-        let plan: Vec<(String, u8)> = coords
+        let plan: Vec<(String, u8)> = players
             .iter()
-            .filter_map(|c| {
-                let a = self
-                    .anchors
-                    .get(&c.origin)
-                    .copied()
-                    .unwrap_or(Anchor { o0: 0, s0: 0 });
-                let target = map_anchored_volume(a.o0, a.s0, v);
-                (force || self.last_sent.get(&c.origin).copied() != Some(target))
-                    .then(|| (c.origin.clone(), target))
+            .filter_map(|p| {
+                let target = player_target(self.anchors.get(&p.origin).copied(), self.locked, v);
+                (force || self.last_sent.get(&p.origin).copied() != Some(target))
+                    .then(|| (p.origin.clone(), target))
             })
             .collect();
         if plan.is_empty() {
@@ -271,7 +299,7 @@ impl WorkerState {
         }
         let results: Vec<(String, u8, bool)> = plan
             .par_iter()
-            .map(|(orig, t)| (orig.clone(), *t, set_group_volume(&self.agent, orig, *t).is_ok()))
+            .map(|(orig, t)| (orig.clone(), *t, set_player_volume(&self.agent, orig, *t).is_ok()))
             .collect();
         let mut all_ok = true;
         for (orig, target, ok) in results {
@@ -285,19 +313,19 @@ impl WorkerState {
     }
 
     fn apply_abs_vol(&mut self, v: u8, bridge: &Bridge) {
-        let Ok(coords) = self.ensure_coords(false) else {
+        let Ok(topo) = self.ensure_topo(false) else {
             return;
         };
-        if !self.send_anchored(&coords, v, false)
-            && let Ok(fresh) = self.ensure_coords(true)
+        if !self.send_players(&topo.players, v, false)
+            && let Ok(fresh) = self.ensure_topo(true)
         {
-            bridge.set_status_cache(&fresh);
-            self.send_anchored(&fresh, v, true);
+            bridge.set_status_cache(&fresh.coordinators);
+            self.send_players(&fresh.players, v, true);
         }
     }
 
     fn apply_mute(&mut self, muted: bool, bridge: &Bridge) {
-        let Ok(coords) = self.ensure_coords(false) else {
+        let Ok(topo) = self.ensure_topo(false) else {
             return;
         };
         let send = |agent: &ureq::Agent, cs: &[Coordinator]| {
@@ -305,13 +333,22 @@ impl WorkerState {
                 .try_for_each(|c| set_group_mute(agent, &c.origin, muted))
                 .is_ok()
         };
-        if !send(&self.agent, &coords)
-            && let Ok(fresh) = self.ensure_coords(true)
+        if !send(&self.agent, &topo.coordinators)
+            && let Ok(fresh) = self.ensure_topo(true)
         {
-            bridge.set_status_cache(&fresh);
-            send(&self.agent, &fresh);
+            bridge.set_status_cache(&fresh.coordinators);
+            send(&self.agent, &fresh.coordinators);
         }
     }
+}
+
+pub fn player_target(anchor: Option<Anchor>, locked: bool, v: u8) -> u8 {
+    let v = v.min(100);
+    if locked {
+        return v;
+    }
+    let a = anchor.unwrap_or(Anchor { o0: 0, s0: 0 });
+    map_anchored_volume(a.o0, a.s0, v)
 }
 
 /// piecewise-linear anchored volume mapping: v=0 -> 0, v=100 -> 100, v=o0 -> s0, monotonic & reversible
@@ -393,10 +430,24 @@ fn handle(mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
         },
         ("POST", "/sonos/sync") => match parse_vol(&body) {
             Some(v) => {
-                bridge.enqueue_anchor(v);
+                bridge.enqueue_cmd(SyncCmd::Anchor(v));
                 write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"anchor":{v},"groups":{}}}"#, bridge.cached_count()))
             }
             None => write_err(&mut stream, "400 Bad Request", "bad anchor"),
+        },
+        ("POST", "/sonos/lock") => match parse_vol(&body) {
+            Some(v) => {
+                bridge.enqueue_cmd(SyncCmd::Lock(v));
+                write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"locked":true,"volume":{v}}}"#))
+            }
+            None => write_err(&mut stream, "400 Bad Request", "bad volume"),
+        },
+        ("POST", "/sonos/unlock") => match parse_vol(&body) {
+            Some(v) => {
+                bridge.enqueue_cmd(SyncCmd::Unlock(v));
+                write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"locked":false,"volume":{v}}}"#))
+            }
+            None => write_err(&mut stream, "400 Bad Request", "bad volume"),
         },
         ("POST", "/sonos/volume") => match parse_vol(&body) {
             Some(v) => {
@@ -623,18 +674,17 @@ fn soap(
         .map_err(|e| format!("read {url}: {e}"))
 }
 
-fn get_group_volume(agent: &ureq::Agent, origin: &str) -> Result<u8, String> {
-    let resp = soap(agent, origin, PATH_GRC, SVC_GRC, "GetGroupVolume", "<InstanceID>0</InstanceID>")?;
+fn get_player_volume(agent: &ureq::Agent, origin: &str) -> Result<u8, String> {
+    let resp = soap(agent, origin, PATH_RC, SVC_RC, "GetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel>")?;
     parse_xml_tag_u8(&resp, "CurrentVolume").ok_or_else(|| format!("missing CurrentVolume from {origin}"))
 }
 
-fn snapshot_group_volume(agent: &ureq::Agent, origin: &str) -> Result<(), String> {
-    soap(agent, origin, PATH_GRC, SVC_GRC, "SnapshotGroupVolume", "<InstanceID>0</InstanceID>").map(|_| ())
-}
-
-fn set_group_volume(agent: &ureq::Agent, origin: &str, vol: u8) -> Result<(), String> {
-    let inner = format!("<InstanceID>0</InstanceID><DesiredVolume>{}</DesiredVolume>", vol.min(100));
-    soap(agent, origin, PATH_GRC, SVC_GRC, "SetGroupVolume", &inner).map(|_| ())
+fn set_player_volume(agent: &ureq::Agent, origin: &str, vol: u8) -> Result<(), String> {
+    let inner = format!(
+        "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>{}</DesiredVolume>",
+        vol.min(100)
+    );
+    soap(agent, origin, PATH_RC, SVC_RC, "SetVolume", &inner).map(|_| ())
 }
 
 fn set_group_mute(agent: &ureq::Agent, origin: &str, muted: bool) -> Result<(), String> {
@@ -801,6 +851,25 @@ mod tests {
         }
         assert_eq!(map_anchored_volume(20, 40, 10), 20);
         assert_eq!(map_anchored_volume(0, 0, 24), 24);
+
+        // exact lock vs remembered per-player split restoration
+        let (a, b, c) = (
+            Some(Anchor { o0: 35, s0: 30 }),
+            Some(Anchor { o0: 35, s0: 45 }),
+            Some(Anchor { o0: 35, s0: 25 }),
+        );
+        // locked -> every player matches OD-11 exact volume
+        assert_eq!(player_target(a, true, 35), 35);
+        assert_eq!(player_target(b, true, 50), 50);
+        assert_eq!(player_target(c, true, 0), 0);
+        // unlocked -> scales saved split proportionally and returns to exact split at o0
+        assert_eq!(player_target(a, false, 50), 46);
+        assert_eq!(player_target(b, false, 50), 58);
+        assert_eq!(player_target(c, false, 50), 42);
+        assert_eq!(player_target(a, false, 35), 30);
+        assert_eq!(player_target(b, false, 35), 45);
+        assert_eq!(player_target(c, false, 35), 25);
+        assert_eq!(player_target(b, false, 0), 0);
     }
 
     #[test]
