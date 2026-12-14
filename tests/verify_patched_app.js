@@ -379,13 +379,29 @@ globalThis.svgUtils = function () {
 })();
 
 (function testOrthoremoteGuards() {
+  var sentVol = [];
+  globalThis.client = {
+    group_change_volume: function (d) { sentVol.push(d); },
+  };
   var wheel = new Orthoplay.Player.Orthoremote({ speaker: null });
   wheel.html();
   wheel.offset = { x: 0, y: 0 };
 
+  // external volume update while idle updates volume and rotates dot
+  wheel.volume = 30;
+  var rotBefore = wheel.rotation;
+  $.dispatchEvent("volumeUpdated", 40, 0);
+  assert(wheel.volume === 40 && wheel.rotation !== rotBefore, "external volumeUpdated syncs volume and rotates dot");
+
   wheel.dragStart({ pageX: 160, pageY: 160 });
   wheel.dragMove({ pageX: 160, pageY: 160 });
   assert(isFinite(wheel.rotation), "center click rotation finite");
+
+  // leading-edge realtime volume dispatch fires immediately (0ms) on drag tick
+  wheel.volume = 30;
+  wheel.dragStart({ clientX: 300, clientY: 160 });
+  wheel.dragMove({ clientX: 290, clientY: 220 });
+  assert(sentVol.length >= 1, "first drag tick dispatches group_change_volume immediately");
 
   wheel.volume = 30;
   $.dispatchEvent("volumeUpdated", 20, 0);
@@ -619,6 +635,48 @@ globalThis.svgUtils = function () {
   assert(!$(tb._view_icon).hasClass("muted") && !$(tb._view_icon).hasClass("spotify"), "allSpeakersLost clears both indicators");
 
   print("PASS: testToolbarStatusSquaresAndFitView");
+})();
+
+(function testIosPwaLobbyAutoEnterAndConnectByIp() {
+  var shownPlayer = 0;
+  var discoveryCb = null;
+  var fakeRoot = {
+    STATE_LOBBY: 0,
+    STATE_PLAYER: 1,
+    state: 0,
+    router: { add: function () {} },
+    connection_manager: {
+      bindEvent: function (ev, ctx, fn) {
+        if (ev === "speakerDiscoveryEnd") discoveryCb = fn.bind(ctx);
+      },
+      isConnected: function () { return true; },
+      lobbyReconnect: function () { return true; },
+      scan: function () {},
+    },
+    showPlayer: function () { shownPlayer++; },
+  };
+  globalThis.orthoplay = fakeRoot;
+  var lobby = new Orthoplay.Lobby(fakeRoot);
+  lobby.html();
+  lobby.currentScreen = lobby.first;
+
+  // speakerDiscoveryEnd auto-enters player without dead TE Cloud login
+  assert(typeof discoveryCb === "function", "speakerDiscoveryEnd listener bound");
+  discoveryCb({ ip: "192.168.1.50" });
+  assert(shownPlayer === 1, "auto-enters player immediately on speakerDiscoveryEnd");
+
+  // second discovery after user manually returned to lobby does not hijack back
+  discoveryCb({ ip: "192.168.1.50" });
+  assert(shownPlayer === 1, "does not hijack after initial auto-enter");
+
+  // tapping OD-11 cube image in lobby enters player when connected
+  assert(lobby._subContentImages && typeof lobby._subContentImages.__node__.onclick === "function", "lobby cube image clickable");
+  lobby._subContentImages.__node__.onclick({ stopPropagation: function () {} });
+  assert(shownPlayer === 2, "tapping cube image opens player");
+
+  // Lobby.First has connect by ip link
+  assert(lobby.first._connect_ip && typeof lobby.first._connect_ip.onclick === "function", "lobby has connect by ip");
+  print("PASS: testIosPwaLobbyAutoEnterAndConnectByIp");
 })();
 
 print("\nALL PATCHED ORTHOPLAY VERIFICATION TESTS PASSED!");

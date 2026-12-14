@@ -45,13 +45,36 @@ pub const JS_PATCHES: &[Patch] = &[
         target: "this.controlPlay=function(){this.canplaystop&&(this.isPlaying?client.playback_stop():client.playback_start())},this.controlPrev=function(){client.track_skip_to_prev()},this.controlNext=function(){client.track_skip_to_next()}",
         replacement: "this.controlPlay=function(){this.canplaystop&&(this.isPlaying?client.playback_stop():client.playback_start())},this.controlPrev=function(){this.canskip&&(this.player&&this.player.prev?this.player.prev.click():client.track_skip_to_prev())},this.controlNext=function(){this.canskip&&(this.player&&this.player.next?this.player.next.click():client.track_skip_to_next())}",
     },
-    // fixes center-click n==0 NaN, mid-drag jump-back, missing remote ring timestamp, 200ms->60ms throttle
+    // leading+trailing 35ms volume dispatch, viewport-relative wheel math, external dot sync
     Patch {
         id: "orthoremote_wheel_fixes",
-        rationale: "fix center-click nan, mid-drag jitter, ring debounce, 60ms throttle",
+        rationale: "realtime 0ms-leading/35ms volume knob, css-px radius scaling, nan/jitter/debounce fixes",
         rule: MatchRule::ExactOnce,
         target: r#"this.dragStart=function(t){window.volume_hud&&window.volume_hud.showVolume(!1,!0),this.wrapper.applyClass("interacting",!0),this.offset=this.wrapper.offset(),this.cc=this.normalizedCoord(t),this.updateView()},this.dragMove=function(t){var e,i;this.pc=e=this.cc,this.cc=i=this.normalizedCoord(t);var s,n=Math.max(-1,Math.min(1,e.x*i.x+e.y*i.y)),o=-180*Math.acos(n)/Math.PI,r=0<e.x*i.y-e.y*i.x?-1:1,a=i.l/this.radius,l=1*(s=r*(.6<a?1:a<.3?0:a)*o)/3;this.change_volume(l),this.rotate(s)},this.dragEnd=function(){this.wrapper.applyClass("interacting",!1),null===n&&(n=setTimeout(_.bind(function(){window.volume_hud&&window.volume_hud.showVolume(!1,!1),(n=null)!==this.incoming_volume&&(this.volume=this.incoming_volume,this.incoming_volume=null,this.updateView())},this),200))},this.rotate=function(t){this.rotation+=t,360<this.rotation?this.rotation=this.rotation%360:this.rotation<-360&&(this.rotation=this.rotation%360),this.updateView()},this.updateView=function(){var t=this.rotation*Math.PI/180,e=Math.cos(t)*this.radius+this.unit/2,i=Math.sin(t)*this.radius+this.unit/2;this._inner.elm.setAttribute("cx",e),this._inner.elm.setAttribute("cy",i),this._voltext.elm.textContent=""+Math.round(this.volume)},this.normalizedCoord=function(t){var e=t.touches?t.touches[0].pageX:t.pageX,i=t.touches?t.touches[0].pageY:t.pageY,s=this.__node__.clientWidth;e=this.offset.x+s/2-e,i=this.offset.y+s/2-i;var n=Math.sqrt(e*e+i*i);return{x:e/n,y:i/n,l:n}};var s=0,e=!1,o=0;this.change_volume=function(t){if(s+=t,1<=Math.abs(s)){var e=s<1?Math.ceil(s):Math.floor(s);i.volume+=e,s=0,this.change_by(e)}i.volume=i.volume<0?Math.max(i.volume,0):Math.min(i.volume,100)},this.change_by=function(t){o+=t,e||(setTimeout(function(){client.group_change_volume(o),o=0,e=!1},200),e=!0)},$.subscribeEvent("setColor",_.bind(function(t){var e=window.fill_colors[t],i=window.text_colors[t];this._outer.elm.setAttribute("fill",e),this._inner.elm.setAttribute("fill",i)},this));var r=null,a=null;$.subscribeEvent("volumeUpdated",_.bind(function(t,e){if(null!==n?this.incoming_volume=t:this.volume=t,this.updateView(),this.player.speaker&&e!==this.player.speaker.sid&&this.player.speaker.clients[e]){var i=this.player.speaker.clients[e].color_index,s=window.fill_colors[i];this._access.elm.setAttribute("fill",s),this._access.elm.setAttribute("stroke",s),$(this.html()).addClass("accessing"),null===a&&(a=setInterval(_.bind(function(){r+500<Date.now()&&($(this.html()).removeClass("accessing"),clearInterval(a),a=null)},this),1e3))}},this))"#,
-        replacement: r#"this._dragging=!1,this.dragStart=function(t){this._dragging=!0,window.volume_hud&&window.volume_hud.showVolume(!1,!0),this.wrapper.applyClass("interacting",!0),this.offset=this.wrapper.offset(),this.cc=this.normalizedCoord(t),this.updateView()},this.dragMove=function(t){var e,i;this.pc=e=this.cc,this.cc=i=this.normalizedCoord(t);if(!e||!i||!e.l||!i.l)return;var s,n=Math.max(-1,Math.min(1,e.x*i.x+e.y*i.y)),o=-180*Math.acos(n)/Math.PI,r=0<e.x*i.y-e.y*i.x?-1:1,a=i.l/this.radius,l=1*(s=r*(.6<a?1:a<.3?0:a)*o)/3;isFinite(l)&&isFinite(s)&&(this.change_volume(l),this.rotate(s))},this.dragEnd=function(){this._dragging=!1,this.wrapper.applyClass("interacting",!1),null===n&&(n=setTimeout(_.bind(function(){window.volume_hud&&window.volume_hud.showVolume(!1,!1),(n=null)!==this.incoming_volume&&(this.volume=this.incoming_volume,this.incoming_volume=null,this.updateView())},this),200))},this.rotate=function(t){isFinite(t)&&(this.rotation+=t,360<this.rotation?this.rotation=this.rotation%360:this.rotation<-360&&(this.rotation=this.rotation%360),this.updateView())},this.updateView=function(){var t=this.rotation*Math.PI/180,e=Math.cos(t)*this.radius+this.unit/2,i=Math.sin(t)*this.radius+this.unit/2;this._inner.elm.setAttribute("cx",e),this._inner.elm.setAttribute("cy",i),this._voltext.elm.textContent=""+Math.round(this.volume)},this.normalizedCoord=function(t){var e=t.touches?t.touches[0].pageX:t.pageX,i=t.touches?t.touches[0].pageY:t.pageY,s=this.__node__.clientWidth;e=this.offset.x+s/2-e,i=this.offset.y+s/2-i;var n=Math.sqrt(e*e+i*i);return n<1e-3?{x:1,y:0,l:0}:{x:e/n,y:i/n,l:n}};var s=0,e=!1,o=0;this.change_volume=function(t){if(s+=t,1<=Math.abs(s)){var e=s<0?Math.ceil(s):Math.floor(s);i.volume+=e,s-=e,this.change_by(e)}i.volume=i.volume<0?Math.max(i.volume,0):Math.min(i.volume,100)},this.change_by=function(t){o+=t,e||(setTimeout(function(){window.client&&o&&client.group_change_volume(o),o=0,e=!1},60),e=!0)},$.subscribeEvent("setColor",_.bind(function(t){var e=window.fill_colors[t],i=window.text_colors[t];this._outer.elm.setAttribute("fill",e),this._inner.elm.setAttribute("fill",i)},this));var r=0,a=null;$.subscribeEvent("volumeUpdated",_.bind(function(t,e){if((this._dragging||null!==n)?this.incoming_volume=t:this.volume=t,this.updateView(),this.player.speaker&&e!==this.player.speaker.sid&&this.player.speaker.clients[e]){r=Date.now();var i=this.player.speaker.clients[e].color_index,s=window.fill_colors[i];this._access.elm.setAttribute("fill",s),this._access.elm.setAttribute("stroke",s),$(this.html()).addClass("accessing"),null===a&&(a=setInterval(_.bind(function(){r+500<Date.now()&&($(this.html()).removeClass("accessing"),clearInterval(a),a=null)},this),250))}},this))"#,
+        replacement: r#"this._dragging=!1,this.dragStart=function(t){this._dragging=!0,window.volume_hud&&window.volume_hud.showVolume(!1,!0),this.wrapper.applyClass("interacting",!0),this.offset=this.wrapper.offset(),this.cc=this.normalizedCoord(t),this.updateView()},this.dragMove=function(t){var e,i;this.pc=e=this.cc,this.cc=i=this.normalizedCoord(t);if(!e||!i||!e.l||!i.l)return;var s,n=Math.max(-1,Math.min(1,e.x*i.x+e.y*i.y)),o=-180*Math.acos(n)/Math.PI,r=0<e.x*i.y-e.y*i.x?-1:1,rad=(this.__node__.clientWidth||this.unit)*(this.radius/this.unit),a=i.l/rad,l=1*(s=r*(.6<a?1:a<.3?0:a)*o)/3;isFinite(l)&&isFinite(s)&&(this.change_volume(l),this.rotate(s))},this.dragEnd=function(){this._dragging=!1,this.wrapper.applyClass("interacting",!1),null===n&&(n=setTimeout(_.bind(function(){window.volume_hud&&window.volume_hud.showVolume(!1,!1),(n=null)!==this.incoming_volume&&(this.volume=this.incoming_volume,this.incoming_volume=null,this.updateView())},this),200))},this.rotate=function(t){isFinite(t)&&(this.rotation+=t,360<this.rotation?this.rotation=this.rotation%360:this.rotation<-360&&(this.rotation=this.rotation%360),this.updateView())},this.updateView=function(){var t=this.rotation*Math.PI/180,e=Math.cos(t)*this.radius+this.unit/2,i=Math.sin(t)*this.radius+this.unit/2;this._inner.elm.setAttribute("cx",e),this._inner.elm.setAttribute("cy",i),this._voltext.elm.textContent=""+Math.round(this.volume)},this.normalizedCoord=function(t){var pt=t.touches&&t.touches[0]?t.touches[0]:t,rect=this.__node__.getBoundingClientRect&&this.__node__.getBoundingClientRect(),e,i;if(rect&&rect.width>0&&pt.clientX!==undefined&&pt.clientY!==undefined){e=rect.left+rect.width/2-pt.clientX;i=rect.top+rect.height/2-pt.clientY}else{var s=this.__node__.clientWidth;e=this.offset.x+s/2-pt.pageX;i=this.offset.y+s/2-pt.pageY}var n=Math.sqrt(e*e+i*i);return n<1e-3?{x:1,y:0,l:0}:{x:e/n,y:i/n,l:n}};var s=0,e=!1,o=0;this.change_volume=function(t){if(s+=t,1<=Math.abs(s)){var d=s<0?Math.ceil(s):Math.floor(s);i.volume=Math.max(0,Math.min(100,i.volume+d)),s-=d,this.updateView(),this.change_by(d)}},this.change_by=function(t){if(!t)return;if(!e){window.client&&client.group_change_volume(t),e=!0;setTimeout(function flush(){if(o){var d=o;o=0,window.client&&client.group_change_volume(d),setTimeout(flush,35)}else e=!1},35)}else o+=t},$.subscribeEvent("setColor",_.bind(function(t){var e=window.fill_colors[t],i=window.text_colors[t];this._outer.elm.setAttribute("fill",e),this._inner.elm.setAttribute("fill",i)},this));var r=0,a=null;$.subscribeEvent("volumeUpdated",_.bind(function(t,e){if(this._dragging||null!==n){this.incoming_volume=t,this.updateView()}else{var prev=this.volume;this.volume=t,isFinite(prev)&&t!==prev?this.rotate(3*(t-prev)):this.updateView()}if(this.player.speaker&&e!==this.player.speaker.sid&&this.player.speaker.clients[e]){r=Date.now();var i=this.player.speaker.clients[e].color_index,s=window.fill_colors[i];this._access.elm.setAttribute("fill",s),this._access.elm.setAttribute("stroke",s),$(this.html()).addClass("accessing"),null===a&&(a=setInterval(_.bind(function(){r+500<Date.now()&&($(this.html()).removeClass("accessing"),clearInterval(a),a=null)},this),250))}},this))"#,
+    },
+    // ios 11.3+ forces document.ontouchmove passive, ignoring preventDefault; use explicit passive option
+    Patch {
+        id: "ondrag_non_passive_ios_touch",
+        rationale: "use explicit addEventListener passive flag on touch drag so ios wheel tracks realtime without hijacking scroll",
+        rule: MatchRule::ExactOnce,
+        target: r#"if("ontouchstart"in window){var l=function(t){return t.touches[0]&&(t.x=t.touches[0].clientX,t.y=t.touches[0].clientY),t};isIOS?this.elm.ontouchstart=_.bind(function(t){(r.preventDefault||r.preventDefaultStart)&&t.preventDefault(),(r.stopPropagation||r.stopPropagationStart)&&t.stopPropagation(),a=!0,document.ontouchcancel=document.ontouchend=_.bind(function(t){(r.preventDefault||r.preventDefaultCancel)&&t.preventDefault(),(r.stopPropagation||r.stopPropagationCancel)&&t.stopPropagation(),a=!1,o.call(i,t),document.ontouchmove=null,document.ontouchend=null,document.ontouchcancel=null},i);var e=Date.now();document.ontouchmove=_.bind(function(t){if(a&&0<Date.now()-e){if((r.preventDefault||r.preventDefaultMove)&&t.preventDefault(),(r.stopPropagation||r.stopPropagationMove)&&t.stopPropagation(),!a)return;n.call(i,l(t))}},i),s.call(i,l(t))},i):(this.elm.ontouchstart=_.bind(function(t){s.call(i,l(t))},i),this.elm.ontouchmove=_.bind(function(t){n.call(i,l(t))},i),this.elm.ontouchend=_.bind(function(t){o.call(i,l(t))},i))"#,
+        replacement: r#"if("ontouchstart"in window){var l=function(t){return t.touches&&t.touches[0]&&(t.x=t.touches[0].clientX,t.y=t.touches[0].clientY),t},ps=!(r.preventDefault||r.preventDefaultStart),pm=!(r.preventDefault||r.preventDefaultMove),mv=_.bind(function(t){if(!a)return;if((r.preventDefault||r.preventDefaultMove)&&t.cancelable)t.preventDefault();(r.stopPropagation||r.stopPropagationMove)&&t.stopPropagation(),n.call(i,l(t))},i),en=_.bind(function(t){if((r.preventDefault||r.preventDefaultCancel)&&t.cancelable)t.preventDefault();(r.stopPropagation||r.stopPropagationCancel)&&t.stopPropagation(),a=!1,o.call(i,t),document.removeEventListener("touchmove",mv,{passive:pm}),document.removeEventListener("touchend",en),document.removeEventListener("touchcancel",en)},i);this.elm.addEventListener("touchstart",_.bind(function(t){if((r.preventDefault||r.preventDefaultStart)&&t.cancelable)t.preventDefault();(r.stopPropagation||r.stopPropagationStart)&&t.stopPropagation(),a=!0,document.addEventListener("touchmove",mv,{passive:pm}),document.addEventListener("touchend",en),document.addEventListener("touchcancel",en),s.call(i,l(t))},i),{passive:ps})"#,
+    },
+    // prevent div.groups drag from swallowing vertical page scroll on ios
+    Patch {
+        id: "groups_allow_vertical_scroll_handlers",
+        rationale: "lock div.groups drag to horizontal swipes when >1 group so vertical scroll works on ios",
+        rule: MatchRule::ExactOnce,
+        target: "Orthoplay.Player.Groups=function groups(i){function t(t){1<g.length&&(p.orgPointX=t.x,p.orgScrollLeft=C)}function e(t){1<g.length&&o(p.orgScrollLeft+p.orgPointX-t.x)}function s(){D()}",
+        replacement: "Orthoplay.Player.Groups=function groups(i){function t(t){p._dragDir=0,1<g.length&&(p.orgPointX=t.x,p.orgPointY=t.y,p.orgScrollLeft=C)}function e(t){if(1<g.length){var dx=t.x-p.orgPointX,dy=t.y-p.orgPointY;0===p._dragDir&&(6<Math.abs(dx)||6<Math.abs(dy))&&(p._dragDir=Math.abs(dx)>Math.abs(dy)?1:-1),1===p._dragDir&&o(p.orgScrollLeft-dx)}}function s(){1===p._dragDir&&D(),p._dragDir=0}",
+    },
+    Patch {
+        id: "groups_ondrag_passive_scroll",
+        rationale: "do not call preventDefaultMove on div.groups so ios can scroll off speaker panel",
+        rule: MatchRule::ExactOnce,
+        target: "v.onDrag(this,t,e,s,{delay:0,preventDefaultMove:!0,stopPropagationMove:!0,stopPropagationStart:!0})",
+        replacement: "v.onDrag(this,t,e,s,{delay:0,preventDefaultMove:!1,stopPropagationMove:!1,stopPropagationStart:!1})",
     },
     Patch {
         id: "key_manager_fixes",
@@ -244,31 +267,69 @@ pub const JS_PATCHES: &[Patch] = &[
         target: r#"Orthoplay.Lobby.InstallSuccess=function(e){this.lobby=e,this.html=$.makebuilder(function(){return $.div(".inline",$.br(),$.br(),$.p(t("lobby.install_success.text1")),$.p(t("lobby.install_success.text2")," ",this._ssid=$.span()),$.br())})"#,
         replacement: r#"Orthoplay.Lobby.InstallSuccess=function(e){this.lobby=e,this.html=$.makebuilder(function(){var el=$.div(".inline",$.br(),$.br(),$.p(t("lobby.install_success.text1")),$.p(t("lobby.install_success.text2")," ",this._ssid=$.span()),$.br(),this._back=$.p(".link","\u2190 back"));return this._back.onclick=function(ev){ev.stopPropagation(),e.pop()},el})"#,
     },
+    // upstream gated auto-enter player on dead te cloud Server.isLoggedIn(), trapping fresh pwas in lobby
+    Patch {
+        id: "lobby_auto_enter_player_on_found",
+        rationale: "auto-enter player once speaker is found instead of gating on dead te cloud login",
+        rule: MatchRule::ExactOnce,
+        target: r#"this.orthoplay.connection_manager.bindEvent("speakerDiscoveryEnd",this,function(t){if(n.background_scanning){if(!t)return;$.dispatchEvent("lobby-showdefaultsubcontent",Orthoplay.Lobby.Subcontent.SpeakerFound)}var e=1200,i=3400,s=2800;if(this.found_fast=Date.now()-this.initial_time<500,this.has_ended_scan=!0,this.found_fast){if(Server.isLoggedIn()&&t)return void this.orthoplay.showPlayer();$.dispatchEvent("lobby-updatecontent","speaker_found"),$.dispatchEvent("lobby-showdefaultsubcontent",Orthoplay.Lobby.Subcontent.SpeakerFound)}else t?(setTimeout(function(){$.dispatchEvent("lobby-updatecontent","speaker_found")},i),setTimeout(function(){$.dispatchEvent("lobby-scanner","speaker_found")},e),setTimeout(function(){$.dispatchEvent("lobby-showdefaultsubcontent",Orthoplay.Lobby.Subcontent.SpeakerFound)},s)):(setTimeout(function(){$.dispatchEvent(
+"lobby-updatecontent","no_speaker_found")},i),setTimeout(function(){$.dispatchEvent("lobby-scanner","no_speaker_found")},e),setTimeout(function(){$.dispatchEvent("lobby-showdefaultsubcontent",Orthoplay.Lobby.Subcontent.NoSpeakerFound)},2*s))})}"#,
+        replacement: r#"this.orthoplay.connection_manager.bindEvent("speakerDiscoveryEnd",this,function(t){this.found_fast=Date.now()-this.initial_time<500,this.has_ended_scan=!0;if(t){$.dispatchEvent("lobby-updatecontent","speaker_found"),$.dispatchEvent("lobby-showdefaultsubcontent",Orthoplay.Lobby.Subcontent.SpeakerFound);if(!this._auto_entered&&(!this.currentScreen||this.currentScreen===this.first))return this._auto_entered=!0,void this.orthoplay.showPlayer();return}var e=1200,i=3400,s=2800;setTimeout(function(){$.dispatchEvent("lobby-updatecontent","no_speaker_found")},i),setTimeout(function(){$.dispatchEvent("lobby-scanner","no_speaker_found")},e),setTimeout(function(){$.dispatchEvent("lobby-showdefaultsubcontent",Orthoplay.Lobby.Subcontent.NoSpeakerFound)},2*s)})}"#,
+    },
+    Patch {
+        id: "lobby_cube_image_clickable",
+        rationale: "make od-11 cube image in lobby clickable to enter player when connected",
+        rule: MatchRule::ExactOnce,
+        target: "return this._nav.onclick=function(t){t.stopPropagation(),e.pop()},this._heading.onclick=function(t){t.stopPropagation(),e.setup.stopLookingForSpeaker(),e.showScreen(e.first),e.reconnect_if_needed()},t}",
+        replacement: "return this._nav.onclick=function(t){t.stopPropagation(),e.pop()},this._heading.onclick=function(t){t.stopPropagation(),e.setup.stopLookingForSpeaker(),e.showScreen(e.first),e.reconnect_if_needed()},this._subContentImages&&this._subContentImages.__node__&&(this._subContentImages.__node__.onclick=function(t){n.connection_manager&&n.connection_manager.isConnected()&&(t.stopPropagation(),n.showPlayer())}),t}",
+    },
+    Patch {
+        id: "lobby_first_connect_by_ip",
+        rationale: "add connect by ip link to lobby so fresh pwas/subnets are never stranded",
+        rule: MatchRule::ExactOnce,
+        target: r#"this._install=$.div(".fold.l1.ed",$.p(".link",t("lobby.first.install"))),this._guides=$.div(".fold.l1.ed",$.p(".link",t("lobby.first.guides"))),"#,
+        replacement: r#"this._connect_ip=$.div(".fold.l1",$.p(".link","connect by ip")),this._install=$.div(".fold.l1.ed",$.p(".link",t("lobby.first.install"))),this._guides=$.div(".fold.l1.ed",$.p(".link",t("lobby.first.guides"))),"#,
+    },
+    Patch {
+        id: "lobby_first_connect_by_ip_handler",
+        rationale: "wire lobby connect by ip click handler",
+        rule: MatchRule::ExactOnce,
+        target: "return this._install.onclick=function(t){t.stopPropagation(),s.lobby.showInstallScreen()},",
+        replacement: r#"return this._connect_ip.onclick=function(t){t.stopPropagation();var cur="";try{cur=localStorage.getItem("orthoplay_last_ip")||""}catch(_e){}var ip=window.prompt("OD-11 IP or hostname (e.g. 192.168.1.50 or OD-11.local):",cur||"OD-11.local");if(ip&&(ip=ip.trim())){try{localStorage.setItem("orthoplay_last_ip",ip)}catch(_e){}orthoplay.connection_manager.disabled=!1;orthoplay.connection_manager.connect(new OD11(ip,orthoplay.connection_manager))}},this._install.onclick=function(t){t.stopPropagation(),s.lobby.showInstallScreen()},"#,
+    },
     Patch {
         id: "boot_url_search_params_ip",
-        rationale: "parse ?ip= via URLSearchParams and persist",
+        rationale: "strip dead ios app banner, parse ?ip= via URLSearchParams, reconnect on pwa resume",
         rule: MatchRule::ExactOnce,
-        target: "var e=window.location.search.match(/ip=(.*)&?/);e&&(orthoplay.connection_manager.disabled=!0,orthoplay.connection_manager.connect(new OD11(e[1],orthoplay.connection_manager))),",
-        replacement: r#"var e=new URLSearchParams(window.location.search).get("ip");e&&(e=e.trim(),(function(ip){try{localStorage.setItem("orthoplay_last_ip",ip)}catch(_e){}})(e),orthoplay.connection_manager.disabled=!0,orthoplay.connection_manager.connect(new OD11(e,orthoplay.connection_manager))),"#,
+        target: "window.orthoplay=new Orthoplay,isIOS()&&addSmartAppBanner(),$(t).prependChild(orthoplay);var e=window.location.search.match(/ip=(.*)&?/);e&&(orthoplay.connection_manager.disabled=!0,orthoplay.connection_manager.connect(new OD11(e[1],orthoplay.connection_manager))),",
+        replacement: r#"window.orthoplay=new Orthoplay,$(t).prependChild(orthoplay);var e=new URLSearchParams(window.location.search).get("ip");e&&(e=e.trim(),(function(ip){try{localStorage.setItem("orthoplay_last_ip",ip)}catch(_e){}})(e),orthoplay.connection_manager.disabled=!0,orthoplay.connection_manager.connect(new OD11(e,orthoplay.connection_manager))),document.addEventListener("visibilitychange",function(){!document.hidden&&window.orthoplay&&orthoplay.connection_manager&&!orthoplay.connection_manager.isConnected()&&(orthoplay.connection_manager.disabled=!1,orthoplay.connection_manager.scan())}),"#,
     },
 ];
 
 pub const CSS_PATCHES: &[Patch] = &[
-    // hidpi subpixel rounding lets 1px of #fff/#ff0 deck bleed above fixed top:0 header
     // 5/9 deck + 1/9 transport = 2/3 width -> max-width (vh - 51px) * 1.5 fits all above fold
     Patch {
         id: "css_toolbar_status_squares_and_fit_view",
-        rationale: "style top-right mute/spotify squares and fit-to-screen player layout",
+        rationale: "style top-right mute/spotify squares, fit-to-screen layout, ios wheel touch-action, pwa safe areas",
         rule: MatchRule::ExactOnce,
         target: "div.orthoheader div.orthobar .tool-link .tool-icon svg #rect1,div.orthoheader div.orthobar .tool-link .tool-icon svg #rect2{fill:#7f7f7f}",
-        replacement: "div.orthoheader div.orthobar .tool-link .tool-icon svg #rect1,div.orthoheader div.orthobar .tool-link .tool-icon svg #rect2{fill:#7f7f7f}div.orthoheader div.orthobar .view-link{z-index:9951;position:relative;float:right;cursor:pointer}div.orthoheader div.orthobar .view-link .view-text{float:right;color:#cccccc;opacity:0;transition:opacity 0.4s}.no-touch div.orthoheader div.orthobar .view-link:hover .view-text{opacity:1}div.orthoheader div.orthobar .view-link .view-icon{width:3.5em;float:right}div.orthoheader div.orthobar .view-link .view-icon svg{right:0;width:100%;height:100%}div.orthoheader div.orthobar .view-link .view-icon svg #rect1,div.orthoheader div.orthobar .view-link .view-icon svg #rect2{fill:#7f7f7f;transition:fill 0.25s}div.orthoheader div.orthobar .view-link .view-icon.muted svg #rect1{fill:#e53935}div.orthoheader div.orthobar .view-link .view-icon.spotify svg #rect2{fill:#1db954}body.fit-view div.player{max-width:calc((100vh - 51px) * 1.5);max-width:calc((100dvh - 51px) * 1.5);margin:0 auto}",
+        replacement: "div.orthoheader div.orthobar .tool-link .tool-icon svg #rect1,div.orthoheader div.orthobar .tool-link .tool-icon svg #rect2{fill:#7f7f7f}div.orthoheader div.orthobar .view-link{z-index:9951;position:relative;float:right;cursor:pointer}div.orthoheader div.orthobar .view-link .view-text{float:right;color:#cccccc;opacity:0;transition:opacity 0.4s}.no-touch div.orthoheader div.orthobar .view-link:hover .view-text{opacity:1}div.orthoheader div.orthobar .view-link .view-icon{width:3.5em;float:right}div.orthoheader div.orthobar .view-link .view-icon svg{right:0;width:100%;height:100%}div.orthoheader div.orthobar .view-link .view-icon svg #rect1,div.orthoheader div.orthobar .view-link .view-icon svg #rect2{fill:#7f7f7f;transition:fill 0.25s}div.orthoheader div.orthobar .view-link .view-icon.muted svg #rect1{fill:#e53935}div.orthoheader div.orthobar .view-link .view-icon.spotify svg #rect2{fill:#1db954}body.fit-view div.player{max-width:calc((100vh - 51px) * 1.5);max-width:calc((100dvh - 51px) * 1.5);margin:0 auto}div.player .area-orthoremote svg #wheel{touch-action:none}div.player .menu-spacer{margin-top:env(safe-area-inset-top, 0px)}div.lobby{padding-top:env(safe-area-inset-top, 0px)}body{padding-bottom:env(safe-area-inset-bottom, 0px)}.clickable,.link{-webkit-tap-highlight-color:transparent}",
     },
+    // touch-action:none on div.groups blocked vertical scroll off speaker section on ios
+    Patch {
+        id: "css_groups_touch_action_pan_y",
+        rationale: "change div.groups touch-action from none to pan-y so ios scrolls vertically off speaker section",
+        rule: MatchRule::ExactOnce,
+        target: "div.groups{position:relative;overflow:hidden;margin:0;padding:0;background:#cccccc;clear:both;touch-action:none}",
+        replacement: "div.groups{position:relative;overflow:hidden;margin:0;padding:0;background:#cccccc;clear:both;touch-action:pan-y}",
+    },
+    // hidpi subpixel rounding lets 1px of #fff/#ff0 deck bleed above fixed top:0 header
     Patch {
         id: "css_fix_orthoheader_1px_bleed",
-        rationale: "overscan fixed .orthoheader 2px w/ #1a1a1a bg to stop 1px hidpi bleed",
+        rationale: "overscan fixed .orthoheader 2px w/ #1a1a1a bg + ios safe-area-inset-top",
         rule: MatchRule::ExactOnce,
         target: "div.orthoheader{position:fixed;z-index:9999;width:100%;top:0;left:0}",
-        replacement: "div.orthoheader{position:fixed;z-index:9999;width:100%;top:-2px;left:0;padding-top:2px;background-color:#1a1a1a}",
+        replacement: "div.orthoheader{position:fixed;z-index:9999;width:100%;top:-2px;left:0;padding-top:calc(env(safe-area-inset-top, 0px) + 2px);background-color:#1a1a1a}",
     },
     Patch {
         id: "css_fix_intrinsic_max_content",
@@ -295,6 +356,9 @@ pub const CSS_PATCHES: &[Patch] = &[
 
 // replaces dynamic per-visitor sentry/remote_ip script block so dist/index.html is deterministic
 pub const HTML_BOOT_SCRIPT: &str = r#"<script>
+  if (window.location.protocol === "https:") {
+    window.location.replace("http://" + window.location.host + window.location.pathname + window.location.search + window.location.hash);
+  }
   window.Raven = {
     config: function() { return { install: function() {} }; },
     setTagsContext: function() {},
@@ -318,3 +382,20 @@ pub const HTML_BOOT_SCRIPT: &str = r#"<script>
   window.remote_ip          = "lan";
   window.heroku_rev         = "nyoom-patched";
 </script>"#;
+
+pub const WEB_MANIFEST: &str = r##"{
+  "name": "orthoplay",
+  "short_name": "orthoplay",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1a1a1a",
+  "theme_color": "#1a1a1a",
+  "icons": [
+    {
+      "src": "/assets/favicon/AppIcon144x144-ec9aec2e9b9d5c6c3187e38f06ae873f2c15364b69bc21febca562b78d3aafbf.png",
+      "sizes": "144x144",
+      "type": "image/png"
+    }
+  ]
+}
+"##;

@@ -66,6 +66,11 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
         .map_err(|e| format!("write css: {e}"))?;
     write_if_changed(&dist.join("index.html"), patched_html.as_bytes())
         .map_err(|e| format!("write html: {e}"))?;
+    write_if_changed(
+        &dist.join("manifest.webmanifest"),
+        patches::WEB_MANIFEST.as_bytes(),
+    )
+    .map_err(|e| format!("write manifest: {e}"))?;
     write_if_changed(&dist.join(".nojekyll"), b"").map_err(|e| format!("write .nojekyll: {e}"))?;
     write_if_changed(
         &dist.join("CNAME"),
@@ -99,6 +104,21 @@ pub fn patch_html(raw_html: &str, js_file: &str, css_file: &str) -> Result<Strin
     let end = start + rel_end + close.len();
 
     let head = raw_html[..start]
+        .replacen(
+            r#"<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0" />"#,
+            r#"<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover" />"#,
+            1,
+        )
+        .replacen(
+            r#"<meta name="apple-mobile-web-app-status-bar-style" content="black" />"#,
+            "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black-translucent\" />\n    <meta name=\"theme-color\" content=\"#1a1a1a\" />\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />",
+            1,
+        )
+        .replacen(
+            r#"<meta name="apple-mobile-web-app-title" content="" />"#,
+            r#"<meta name="apple-mobile-web-app-title" content="orthoplay" />"#,
+            1,
+        )
         .replacen(manifest::UPSTREAM_JS_NAME, js_file, 1)
         .replacen(manifest::UPSTREAM_CSS_NAME, css_file, 1);
 

@@ -112,6 +112,7 @@ fn mime_for(path: &Path) -> &'static str {
         Some("png") => "image/png",
         Some("jpg" | "jpeg") => "image/jpeg",
         Some("ico") => "image/x-icon",
+        Some("webmanifest") => "application/manifest+json; charset=utf-8",
         _ => "application/octet-stream",
     }
 }

@@ -28,17 +28,20 @@ pub fn verify_site(
     let css = fs::read_to_string(&css_path).map_err(|e| e.to_string())?;
     let cname = fs::read_to_string(dist.join("CNAME")).map_err(|e| e.to_string())?;
 
-    let checks: [(&str, bool); 14] = [
+    let checks: [(&str, bool); 17] = [
         ("sentry stripped", !html.contains("sentry.io")),
         ("html points to hashed js", html.contains(&report.js_file)),
         ("html points to hashed css", html.contains(&report.css_file)),
+        ("ios pwa meta & manifest", html.contains("viewport-fit=cover") && html.contains("manifest.webmanifest") && dist.join("manifest.webmanifest").is_file()),
         ("fast.fonts.net stripped", !js.contains("fast.fonts.net")),
         ("orthoplay.com/check.js stripped", !js.contains("orthoplay.com/check.js")),
         ("no scroll-wheel volume listener", !js.contains(r#"addEventListener("wheel""#)),
         ("state[i] ref error removed", !js.contains("state[i]")),
         ("cookie spacer suppressed", !js.contains(r#"dispatchEvent("show-cookie-bar",!0)"#)),
-        ("header 1px bleed patched", css.contains("top:-2px;left:0;padding-top:2px;background-color:#1a1a1a")),
+        ("header 1px bleed & safe-area patched", css.contains("top:-2px;left:0;padding-top:calc(env(safe-area-inset-top, 0px) + 2px);background-color:#1a1a1a")),
         ("fit view & status squares css", css.contains("body.fit-view div.player") && css.contains(".view-icon.muted svg #rect1{fill:#e53935}") && css.contains(".view-icon.spotify svg #rect2{fill:#1db954}")),
+        ("groups pan-y vertical scroll", css.contains("div.groups{position:relative;overflow:hidden;margin:0;padding:0;background:#cccccc;clear:both;touch-action:pan-y}")),
+        ("wheel touch-action none", css.contains("div.player .area-orthoremote svg #wheel{touch-action:none}")),
         ("no width:intrinsic", !css.contains("width:intrinsic")),
         ("no width:instrinsic", !css.contains("width:instrinsic")),
         ("no -moz-max-content", !css.contains("-moz-max-content")),
