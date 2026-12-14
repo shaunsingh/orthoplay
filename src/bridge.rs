@@ -778,12 +778,11 @@ fn origin_from_location(loc: &str) -> Option<String> {
 }
 
 fn normalize_origin(seed: &str) -> String {
-    let host = seed
-        .trim()
-        .trim_end_matches('/')
+    let t = seed.trim().trim_end_matches('/');
+    let host = t
         .strip_prefix("http://")
-        .or_else(|| seed.trim().trim_end_matches('/').strip_prefix("https://"))
-        .unwrap_or_else(|| seed.trim().trim_end_matches('/'));
+        .or_else(|| t.strip_prefix("https://"))
+        .unwrap_or(t);
     if host.contains(':') {
         format!("http://{host}")
     } else {

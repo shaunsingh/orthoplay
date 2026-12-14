@@ -40,7 +40,7 @@ pub fn verify_site(
         ("player exposes widget refs & media session", js.contains("this.play=new Orthoplay.Player.Play") && js.contains("navigator.mediaSession")),
         ("key manager guards modifier keys", js.contains("if(t.metaKey||t.ctrlKey||t.altKey)return")),
         ("vol-number sonos sync toggle & optimistic mute", js.contains("window.orthoplay_sonos=") && js.contains("this.toggleMute=mToggle")),
-        ("mobile corner mute hitbox & sync btn css", css.contains("min-width:116px;padding-left:44px") && css.contains("svg #sync-btn{pointer-events:none;user-select:none;transition:fill 0.25s}")),
+        ("mobile corner mute hitbox & sync btn css", css.contains("min-width:116px;padding-left:44px") && css.contains("svg #sync-btn.synced{fill:#ff5000}")),
         ("no scroll-wheel volume listener", !js.contains(r#"addEventListener("wheel""#)),
         ("state[i] ref error removed", !js.contains("state[i]")),
         ("cookie spacer suppressed", !js.contains(r#"dispatchEvent("show-cookie-bar",!0)"#)),

@@ -451,24 +451,24 @@ globalThis.svgUtils = function () {
   assert(fetched.length === 2 && fetched[1].url === "http://192.0.2.50:8089/sonos/volume" && fetched[1].body === "v:35", "conflates in-flight volume changes to latest target v:35");
   inflight.shift()();
 
-  // sync / un-sync button: landscape bottom-left vs portrait top-right, KO-II orange sync -> /sonos/lock, black un-sync -> /sonos/unlock
-  assert(wheel._syncbtn && wheel._synchit, "sync/un-sync button & hit rect mounted");
-  assert(wheel._syncbtn.style.display === "" && wheel._syncbtn.textContent === "sync" && wheel._syncbtn.getAttribute("fill") === "#ff5000", "shows orange sync button when +all enabled");
-  assert(wheel._syncbtn.getAttribute("x") === "11" && wheel._syncbtn.getAttribute("y") === "309", "landscape places sync at bottom-left of wheel");
+  // synced / unsynced button: landscape bottom-left vs portrait top-right, black unsynced -> /sonos/lock -> KO-II orange synced -> /sonos/unlock
+  assert(wheel._syncbtn && wheel._synchit, "synced/unsynced button & hit rect mounted");
+  assert(wheel._syncbtn.style.display === "" && wheel._syncbtn.textContent === "unsynced" && !$(wheel._syncbtn).hasClass("synced"), "starts in split-scale unsynced state when +all enabled");
+  assert(wheel._syncbtn.getAttribute("x") === "11" && wheel._syncbtn.getAttribute("y") === "306.5", "landscape places unsynced at bottom-left of wheel");
   globalThis.innerWidth = 390;
   $.dispatchEvent("windowResize");
-  assert(wheel._syncbtn.getAttribute("x") === "309" && wheel._syncbtn.getAttribute("y") === "24" && wheel._syncbtn.getAttribute("text-anchor") === "end", "portrait places sync at top-right under squares");
+  assert(wheel._syncbtn.getAttribute("x") === "313" && wheel._syncbtn.getAttribute("y") === "24" && wheel._syncbtn.getAttribute("text-anchor") === "end", "portrait places unsynced flush right under squares");
   globalThis.innerWidth = 1280;
   $.dispatchEvent("windowResize");
 
   wheel._synchit.onclick({ stopPropagation: function () {} });
-  assert(window.orthoplay_sonos.locked === true && wheel._syncbtn.textContent === "un-sync" && wheel._syncbtn.getAttribute("fill") === "#1a1a1a", "tapping sync locks exact volume & flips label to un-sync");
-  assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/lock" && fetched[fetched.length - 1].body === "35", "sync posts /sonos/lock with current vol");
+  assert(window.orthoplay_sonos.locked === true && wheel._syncbtn.textContent === "synced" && $(wheel._syncbtn).hasClass("synced"), "tapping locks exact volume & flips to KO-II orange synced");
+  assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/lock" && fetched[fetched.length - 1].body === "35", "locking posts /sonos/lock with current vol");
   inflight.shift()();
 
   wheel._synchit.onclick({ stopPropagation: function () {} });
-  assert(window.orthoplay_sonos.locked === false && wheel._syncbtn.textContent === "sync" && wheel._syncbtn.getAttribute("fill") === "#ff5000", "tapping un-sync restores split & flips back to orange sync");
-  assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/unlock" && fetched[fetched.length - 1].body === "35", "un-sync posts /sonos/unlock with current vol");
+  assert(window.orthoplay_sonos.locked === false && wheel._syncbtn.textContent === "unsynced" && !$(wheel._syncbtn).hasClass("synced"), "tapping synced restores split & flips back to unsynced");
+  assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/unlock" && fetched[fetched.length - 1].body === "35", "unlocking posts /sonos/unlock with current vol");
   inflight.shift()();
 
   wheel._volhit.onclick({ stopPropagation: function () {} });
