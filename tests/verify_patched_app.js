@@ -148,7 +148,10 @@ globalThis.location = {
   search: "",
   hash: "",
 };
-globalThis.navigator = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)" };
+Object.defineProperty(globalThis, "navigator", {
+  value: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)" },
+  configurable: true,
+});
 globalThis.innerWidth = 1280;
 globalThis.innerHeight = 800;
 globalThis.scrollY = 0;

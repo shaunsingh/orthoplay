@@ -99,8 +99,8 @@ fn run_js_harness(test_file: &Path, dist_js: &Path) -> Result<(String, String), 
         ));
     }
 
-    // linux ci uses node; shim jsc's load()/print()/arguments globals
-    let wrapper = "const fs=require('fs');globalThis.load=p=>(0,eval)(fs.readFileSync(p,'utf8'));globalThis.print=console.log;const a=process.argv.slice(2);new Function('arguments',fs.readFileSync(a[0],'utf8'))(a.slice(1));";
+    // linux ci uses node (-e puts script args at argv[1..]); shim jsc globals
+    let wrapper = "const fs=require('fs'),vm=require('vm');globalThis.load=p=>vm.runInThisContext(fs.readFileSync(p,'utf8'),{filename:p});globalThis.print=console.log;const a=process.argv.slice(1);new Function('arguments',fs.readFileSync(a[0],'utf8'))(a.slice(1));";
     let out = Command::new("node")
         .arg("-e")
         .arg(wrapper)
