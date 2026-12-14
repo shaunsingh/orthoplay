@@ -411,9 +411,18 @@ globalThis.svgUtils = function () {
   // dragEnd flushes queued volume delta immediately + vol-number hit toggles sonos sync
   sentVol = [];
   var fetched = [];
+  var inflight = [];
   globalThis.fetch = function (url, opts) {
     fetched.push({ url: url, body: opts && opts.body });
-    return Promise.resolve({ ok: true });
+    var onThen = [], onCatch = [];
+    var p = {
+      then: function (fn) { onThen.push(fn); return p; },
+      catch: function (fn) { onCatch.push(fn); return p; },
+    };
+    inflight.push(function () {
+      for (var k = 0; k < onThen.length; k++) onThen[k]({ ok: true });
+    });
+    return p;
   };
   wheel.dragStart({ clientX: 280, clientY: 160 });
   wheel.change_by(2); // leading send
@@ -421,17 +430,25 @@ globalThis.svgUtils = function () {
   wheel.dragEnd();    // must flush 3 immediately
   assert(sentVol.join(",") === "2,3", "dragEnd flushes queued volume delta immediately: " + sentVol);
 
-  // tapping volume number toggles OD-11 only <-> OD-11 + all Sonos sync
+  // tapping volume number toggles OD-11 only <-> OD-11 + all Sonos sync (volume text stays pure, #rect2 lights sync amber)
   assert(wheel._volhit && typeof wheel._volhit.onclick === "function", "volume number hit-rect mounted");
   window.orthoplay_sonos.setUrl("http://192.0.2.50:8089");
+  var syncEvents = [];
+  $.subscribeEvent("sonos-sync-changed", function (v) { syncEvents.push(v); });
+  wheel.volume = 30;
   wheel._volhit.onclick({ stopPropagation: function () {} });
-  assert(window.orthoplay_sonos.enabled === true, "tapping volume number enables sonos sync");
-  assert(wheel._voltext.elm.textContent.indexOf("+all") !== -1, "volume text shows +all when synced");
-  wheel.change_by(2);
-  assert(fetched.some(function (f) { return f.url === "http://192.0.2.50:8089/sonos/volume" && f.body === "2"; }), "synced wheel posts delta to sonos bridge");
+  assert(window.orthoplay_sonos.enabled === true && syncEvents[syncEvents.length - 1] === true, "tapping volume number enables sonos sync");
+  assert(wheel._voltext.elm.textContent === "30", "volume text stays pure plain number");
+  assert(fetched.length === 1 && fetched[0].url === "http://192.0.2.50:8089/sonos/sync" && fetched[0].body === "30", "enabling sync posts anchor volume to /sonos/sync");
+  // rapid volume ticks while /sonos/sync is in flight must serialize & conflate to latest target
+  wheel.change_volume(2);
+  wheel.change_volume(3);
+  assert(fetched.length === 1, "single-flight gate holds /sonos/volume until /sonos/sync resolves");
+  inflight.shift()();
+  assert(fetched.length === 2 && fetched[1].url === "http://192.0.2.50:8089/sonos/volume" && fetched[1].body === "v:35", "conflates in-flight volume changes to latest target v:35");
+  inflight.shift()();
   wheel._volhit.onclick({ stopPropagation: function () {} });
-  assert(window.orthoplay_sonos.enabled === false, "second tap returns to OD-11 only");
-  assert(wheel._voltext.elm.textContent.indexOf("+all") === -1, "volume text drops +all when unsynced");
+  assert(window.orthoplay_sonos.enabled === false && syncEvents[syncEvents.length - 1] === false, "second tap returns to OD-11 only");
   delete globalThis.fetch;
 
   print("PASS: testOrthoremoteGuards");
@@ -685,6 +702,13 @@ globalThis.svgUtils = function () {
   assert($(tb._view_icon).hasClass("spotify"), "right square turns spotify green on source 1");
   $.dispatchEvent("source-changed", { id: 0, name: "AirPlay" }, false);
   assert(!$(tb._view_icon).hasClass("spotify"), "right square returns gray on AirPlay");
+
+  // sonos sync lights right square amber (#fbb03b) via .sync class on .view-icon
+  window.orthoplay_sonos.setUrl("http://192.0.2.50:8089");
+  window.orthoplay_sonos.toggle(25);
+  assert($(tb._view_icon).hasClass("sync"), "right square enters sync amber state when sonos sync enabled");
+  window.orthoplay_sonos.toggle(25);
+  assert(!$(tb._view_icon).hasClass("sync"), "right square clears sync state when disabled");
 
   // both active simultaneously + disconnect clears both
   activeSpeaker.muted = true;

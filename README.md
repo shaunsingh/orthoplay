@@ -13,8 +13,8 @@ orthoplay patcher for http://orthoplay.nyoom.engineering
 - restores keyboard shortcuts & fixes orthoremote bugs
 - fixes connectivity/crash bugs, web disconnect retry bar, & deprecated css (`width:intrinsic`/`instrinsic`)
 - back buttons on install screens + `Esc` navigation
-- top-right two squares: toggle fit/full view on desktop (`Shift`-click or mobile tap toggles mute; left red when muted, right spotify green on spotify connect)
-- tap volume readout to toggle OD-11 only vs OD-11 + all Sonos groups in sync (via `orthoplay bridge` LAN relay)
+- top-right two squares: toggle fit/full view on desktop (`Shift`-click or mobile tap toggles mute; left red when muted, right spotify green on spotify connect or orthoplay amber when synced w/ sonos)
+- tap volume readout to toggle OD-11 only vs OD-11 + all Sonos groups in sync (anchored absolute volume via `orthoplay bridge` LAN relay)
 - iOS PWA support: safe-area insets + `manifest.webmanifest`, realtime touch volume wheel, vertical scroll off speaker section, lobby `connect by ip`
 - exposes `wifi quality`, `auto sleep`, `max volume`, `standby`, and `svn_rev` in speaker info
 - adds `connect by ip` in info menu & persists last ip in `localStorage`

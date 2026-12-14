@@ -2,11 +2,12 @@ use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const CACHE_TTL: Duration = Duration::from_secs(15);
+const CACHE_TTL: Duration = Duration::from_secs(20);
+const REDISCOVER_COOLDOWN: Duration = Duration::from_secs(5);
 const SSDP_ADDR: &str = "239.255.255.250:1900";
 const SSDP_QUERY: &[u8] = b"M-SEARCH * HTTP/1.1\r\n\
 HOST: 239.255.255.250:1900\r\n\
@@ -20,78 +21,385 @@ pub struct Coordinator {
     pub origin: String,
 }
 
-struct Cache {
-    coords: Vec<Coordinator>,
-    updated: Option<Instant>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anchor {
+    pub o0: u8,
+    pub s0: u8,
 }
 
-struct BridgeState {
+// single-flight conflating mailbox: HTTP handlers return <0.2ms, worker always applies only latest target
+#[derive(Default)]
+struct Mailbox {
+    anchor: Option<u8>,
+    vol: Option<u8>,
+    delta: i32,
+    mute: Option<bool>,
+}
+
+struct WorkerState {
     agent: ureq::Agent,
     seed: Option<String>,
-    cache: Mutex<Cache>,
+    coords: Vec<Coordinator>,
+    coords_updated: Option<Instant>,
+    last_rediscover: Option<Instant>,
+    anchors: HashMap<String, Anchor>,
+    last_sent: HashMap<String, u8>,
 }
 
-impl BridgeState {
-    fn new(seed: Option<String>) -> Self {
-        let agent = ureq::Agent::config_builder()
+struct Bridge {
+    mbox: Mutex<Mailbox>,
+    wake: Condvar,
+    status_cache: Mutex<Vec<Coordinator>>,
+    seed: Option<String>,
+    status_agent: ureq::Agent,
+}
+
+impl Bridge {
+    fn new(seed: Option<String>) -> Arc<Self> {
+        let status_agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(2)))
             .build()
             .new_agent();
-        Self {
-            agent,
-            seed,
-            cache: Mutex::new(Cache {
-                coords: Vec::new(),
-                updated: None,
-            }),
-        }
+        let bridge = Arc::new(Self {
+            mbox: Mutex::new(Mailbox::default()),
+            wake: Condvar::new(),
+            status_cache: Mutex::new(Vec::new()),
+            seed: seed.clone(),
+            status_agent,
+        });
+        let worker_bridge = Arc::clone(&bridge);
+        thread::spawn(move || run_worker(&worker_bridge, seed));
+        bridge
     }
 
-    fn coordinators(&self, force: bool) -> Result<Vec<Coordinator>, String> {
-        {
-            let guard = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !force
-                && !guard.coords.is_empty()
-                && guard.updated.is_some_and(|t| t.elapsed() < CACHE_TTL)
-            {
-                return Ok(guard.coords.clone());
-            }
+    fn enqueue_anchor(&self, od_vol: u8) {
+        let mut m = self.mbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        m.anchor = Some(od_vol.min(100));
+        m.vol = None;
+        m.delta = 0;
+        self.wake.notify_one();
+    }
+
+    fn enqueue_vol(&self, od_vol: u8) {
+        let mut m = self.mbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        m.vol = Some(od_vol.min(100));
+        m.delta = 0;
+        self.wake.notify_one();
+    }
+
+    fn enqueue_delta(&self, delta: i32) {
+        if delta == 0 {
+            return;
         }
-        let fresh = discover_coordinators(&self.agent, self.seed.as_deref())?;
-        let mut guard = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.coords.clone_from(&fresh);
-        guard.updated = Some(Instant::now());
+        let mut m = self.mbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        m.delta = (m.delta + delta).clamp(-100, 100);
+        self.wake.notify_one();
+    }
+
+    fn enqueue_mute(&self, muted: bool) {
+        let mut m = self.mbox.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        m.mute = Some(muted);
+        self.wake.notify_one();
+    }
+
+    fn set_status_cache(&self, coords: &[Coordinator]) {
+        let mut g = self
+            .status_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.clear();
+        g.extend_from_slice(coords);
+    }
+
+    fn refresh_status(&self) -> Result<Vec<Coordinator>, String> {
+        let hints: Vec<String> = self
+            .status_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|c| c.origin.clone())
+            .collect();
+        let coords = discover_coordinators(&self.status_agent, self.seed.as_deref(), &hints)?;
+        self.set_status_cache(&coords);
+        Ok(coords)
+    }
+
+    fn cached_count(&self) -> usize {
+        self.status_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+}
+
+fn run_worker(bridge: &Bridge, seed: Option<String>) {
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build()
+        .new_agent();
+    let mut ws = WorkerState {
+        agent,
+        seed,
+        coords: Vec::new(),
+        coords_updated: None,
+        last_rediscover: None,
+        anchors: HashMap::new(),
+        last_sent: HashMap::new(),
+    };
+
+    if let Ok(coords) = ws.ensure_coords(true) {
+        bridge.set_status_cache(&coords);
+    }
+
+    loop {
+        let work = {
+            let mut m = bridge
+                .mbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            while m.anchor.is_none()
+                && m.vol.is_none()
+                && m.delta == 0
+                && m.mute.is_none()
+            {
+                m = bridge
+                    .wake
+                    .wait(m)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            std::mem::take(&mut *m)
+        };
+
+        if let Some(o0) = work.anchor
+            && let Ok(coords) = ws.ensure_coords(true)
+        {
+            bridge.set_status_cache(&coords);
+            ws.capture_anchors(&coords, o0);
+        }
+
+        if let Some(muted) = work.mute {
+            ws.apply_mute(muted, bridge);
+        }
+
+        if let Some(v) = work.vol {
+            ws.apply_abs_vol(v, bridge);
+        } else if work.delta != 0 {
+            ws.apply_delta_vol(work.delta, bridge);
+        }
+    }
+}
+
+impl WorkerState {
+    fn ensure_coords(&mut self, force: bool) -> Result<Vec<Coordinator>, String> {
+        if !force
+            && !self.coords.is_empty()
+            && self.coords_updated.is_some_and(|t| t.elapsed() < CACHE_TTL)
+        {
+            return Ok(self.coords.clone());
+        }
+        if force
+            && !self.coords.is_empty()
+            && self
+                .last_rediscover
+                .is_some_and(|t| t.elapsed() < REDISCOVER_COOLDOWN)
+        {
+            return Ok(self.coords.clone());
+        }
+        self.last_rediscover = Some(Instant::now());
+        let hints: Vec<String> = self.coords.iter().map(|c| c.origin.clone()).collect();
+        let fresh = discover_coordinators(&self.agent, self.seed.as_deref(), &hints)?;
+        self.coords.clone_from(&fresh);
+        self.coords_updated = Some(Instant::now());
         Ok(fresh)
     }
 
-    fn adjust_volume(&self, delta: i32) -> Result<usize, String> {
-        let clamped = delta.clamp(-25, 25);
-        let coords = self.coordinators(false)?;
-        let res = send_all_volume(&self.agent, &coords, clamped);
-        if res.is_ok() {
-            return Ok(coords.len());
+    fn capture_anchors(&mut self, coords: &[Coordinator], o0: u8) {
+        let fetched: Vec<(String, Option<u8>)> = coords
+            .par_iter()
+            .map(|c| {
+                let s0 = get_group_volume(&self.agent, &c.origin).ok();
+                // snapshot while non-zero so Sonos retains internal room ratios across 0 -> up
+                if s0.is_some_and(|v| v > 0) {
+                    let _ = snapshot_group_volume(&self.agent, &c.origin);
+                }
+                (c.origin.clone(), s0)
+            })
+            .collect();
+
+        self.anchors.clear();
+        self.last_sent.clear();
+        for (origin, s0) in fetched {
+            let s0 = s0.unwrap_or(o0);
+            // if Sonos starts silent (0), lock 1:1 from 0 so turning up immediately raises Sonos
+            let anchor = if s0 == 0 {
+                Anchor { o0: 0, s0: 0 }
+            } else {
+                Anchor { o0, s0 }
+            };
+            self.anchors.insert(origin.clone(), anchor);
+            self.last_sent.insert(origin, s0);
         }
-        // topology changes when user groups/ungroups rooms; retry once w/ fresh coordinators
-        let fresh = self.coordinators(true)?;
-        send_all_volume(&self.agent, &fresh, clamped)?;
-        Ok(fresh.len())
     }
 
-    fn set_mute(&self, muted: bool) -> Result<usize, String> {
-        let coords = self.coordinators(false)?;
-        let res = send_all_mute(&self.agent, &coords, muted);
-        if res.is_ok() {
-            return Ok(coords.len());
+    fn apply_abs_vol(&mut self, v: u8, bridge: &Bridge) {
+        let Ok(coords) = self.ensure_coords(false) else {
+            return;
+        };
+        // self-heal anchors if bridge restarted while browser sync stayed enabled
+        if coords.iter().any(|c| !self.anchors.contains_key(&c.origin)) {
+            self.capture_anchors(&coords, v);
         }
-        let fresh = self.coordinators(true)?;
-        send_all_mute(&self.agent, &fresh, muted)?;
-        Ok(fresh.len())
+
+        let plan: Vec<(String, u8)> = coords
+            .iter()
+            .filter_map(|c| {
+                let anchor = self
+                    .anchors
+                    .get(&c.origin)
+                    .copied()
+                    .unwrap_or(Anchor { o0: 0, s0: 0 });
+                let target = map_anchored_volume(anchor.o0, anchor.s0, v);
+                let prev = self.last_sent.get(&c.origin).copied();
+                (prev != Some(target)).then(|| (c.origin.clone(), target))
+            })
+            .collect();
+
+        if plan.is_empty() {
+            return;
+        }
+
+        let results: Vec<(String, u8, bool)> = plan
+            .par_iter()
+            .map(|(origin, target)| {
+                let ok = set_group_volume(&self.agent, origin, *target).is_ok();
+                (origin.clone(), *target, ok)
+            })
+            .collect();
+
+        let mut any_err = false;
+        for (origin, target, ok) in results {
+            if ok {
+                self.last_sent.insert(origin, target);
+            } else {
+                any_err = true;
+            }
+        }
+        if any_err
+            && let Ok(fresh) = self.ensure_coords(true)
+        {
+            bridge.set_status_cache(&fresh);
+            if fresh.iter().any(|c| !self.anchors.contains_key(&c.origin)) {
+                self.capture_anchors(&fresh, v);
+            }
+            for c in &fresh {
+                let anchor = self
+                    .anchors
+                    .get(&c.origin)
+                    .copied()
+                    .unwrap_or(Anchor { o0: 0, s0: 0 });
+                let target = map_anchored_volume(anchor.o0, anchor.s0, v);
+                if set_group_volume(&self.agent, &c.origin, target).is_ok() {
+                    self.last_sent.insert(c.origin.clone(), target);
+                }
+            }
+        }
+    }
+
+    fn apply_delta_vol(&mut self, delta: i32, bridge: &Bridge) {
+        let Ok(coords) = self.ensure_coords(false) else {
+            return;
+        };
+        let results: Vec<(String, u8, bool)> = coords
+            .par_iter()
+            .map(|c| {
+                let cur = self
+                    .last_sent
+                    .get(&c.origin)
+                    .copied()
+                    .or_else(|| get_group_volume(&self.agent, &c.origin).ok())
+                    .unwrap_or(0);
+                let target = (i32::from(cur) + delta).clamp(0, 100) as u8;
+                let ok = set_group_volume(&self.agent, &c.origin, target).is_ok();
+                (c.origin.clone(), target, ok)
+            })
+            .collect();
+
+        let mut any_err = false;
+        for (origin, target, ok) in results {
+            if ok {
+                self.last_sent.insert(origin, target);
+            } else {
+                any_err = true;
+            }
+        }
+        if any_err
+            && let Ok(fresh) = self.ensure_coords(true)
+        {
+            bridge.set_status_cache(&fresh);
+            for c in &fresh {
+                let cur = self
+                    .last_sent
+                    .get(&c.origin)
+                    .copied()
+                    .or_else(|| get_group_volume(&self.agent, &c.origin).ok())
+                    .unwrap_or(0);
+                let target = (i32::from(cur) + delta).clamp(0, 100) as u8;
+                if set_group_volume(&self.agent, &c.origin, target).is_ok() {
+                    self.last_sent.insert(c.origin.clone(), target);
+                }
+            }
+        }
+    }
+
+    fn apply_mute(&mut self, muted: bool, bridge: &Bridge) {
+        let Ok(coords) = self.ensure_coords(false) else {
+            return;
+        };
+        let ok = coords
+            .par_iter()
+            .try_for_each(|c| set_group_mute(&self.agent, &c.origin, muted))
+            .is_ok();
+        if !ok
+            && let Ok(fresh) = self.ensure_coords(true)
+        {
+            bridge.set_status_cache(&fresh);
+            let _ = fresh
+                .par_iter()
+                .try_for_each(|c| set_group_mute(&self.agent, &c.origin, muted));
+        }
+    }
+}
+
+/// piecewise-linear anchored volume mapping:
+/// - v=0 -> 0, v=100 -> 100, v=o0 -> s0 (zero jump on sync toggle)
+/// - monotonic, reversible across 0 -> up, never drifts
+pub fn map_anchored_volume(o0: u8, s0: u8, v: u8) -> u8 {
+    let (o0, s0, v) = (
+        u32::from(o0.min(100)),
+        u32::from(s0.min(100)),
+        u32::from(v.min(100)),
+    );
+    if v == 0 {
+        return 0;
+    }
+    if v >= 100 {
+        return 100;
+    }
+    if v == o0 {
+        return s0 as u8;
+    }
+    if v < o0 {
+        ((s0 * v + o0 / 2) / o0).min(100) as u8
+    } else {
+        let span_o = 100 - o0;
+        let span_s = 100 - s0;
+        (s0 + (span_s * (v - o0) + span_o / 2) / span_o).min(100) as u8
     }
 }
 
 pub fn serve_bridge(bind: &str, seed: Option<String>) -> io::Result<()> {
-    let state = Arc::new(BridgeState::new(seed));
-    match state.coordinators(true) {
+    let bridge = Bridge::new(seed);
+    match bridge.refresh_status() {
         Ok(coords) => {
             let names: Vec<&str> = coords.iter().map(|c| c.name.as_str()).collect();
             eprintln!(
@@ -108,15 +416,15 @@ pub fn serve_bridge(bind: &str, seed: Option<String>) -> io::Result<()> {
         let Ok(stream) = stream else {
             continue;
         };
-        let state = Arc::clone(&state);
+        let bridge = Arc::clone(&bridge);
         thread::spawn(move || {
-            let _ = handle(stream, &state);
+            let _ = handle(stream, &bridge);
         });
     }
     Ok(())
 }
 
-fn handle(mut stream: TcpStream, state: &BridgeState) -> io::Result<()> {
+fn handle(mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     let Some((method, path, body)) = read_http(&mut stream)? else {
         return Ok(());
@@ -128,7 +436,7 @@ fn handle(mut stream: TcpStream, state: &BridgeState) -> io::Result<()> {
 
     let clean = path.split('?').next().unwrap_or("/");
     match (method.as_str(), clean) {
-        ("GET", "/sonos/status") => match state.coordinators(true) {
+        ("GET", "/sonos/status") => match bridge.refresh_status() {
             Ok(coords) => {
                 let items: Vec<String> = coords
                     .iter()
@@ -153,45 +461,43 @@ fn handle(mut stream: TcpStream, state: &BridgeState) -> io::Result<()> {
                 )
             }
         },
-        ("POST", "/sonos/volume") => match parse_delta(&body) {
-            Some(delta) => match state.adjust_volume(delta) {
-                Ok(n) => {
-                    let out = format!(r#"{{"ok":true,"delta":{delta},"groups":{n}}}"#);
-                    write_resp(&mut stream, "200 OK", "application/json", out.as_bytes())
-                }
-                Err(e) => {
-                    let out = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e));
-                    write_resp(
-                        &mut stream,
-                        "502 Bad Gateway",
-                        "application/json",
-                        out.as_bytes(),
-                    )
-                }
-            },
+        ("POST", "/sonos/sync") => match parse_vol(&body) {
+            Some(v) => {
+                bridge.enqueue_anchor(v);
+                let out = format!(r#"{{"ok":true,"anchor":{v},"groups":{}}}"#, bridge.cached_count());
+                write_resp(&mut stream, "200 OK", "application/json", out.as_bytes())
+            }
             None => write_resp(
                 &mut stream,
                 "400 Bad Request",
                 "application/json",
-                br#"{"ok":false,"error":"bad delta"}"#,
+                br#"{"ok":false,"error":"bad anchor"}"#,
+            ),
+        },
+        ("POST", "/sonos/volume") => match parse_vol_cmd(&body) {
+            Some(VolCmd::Absolute(v)) => {
+                bridge.enqueue_vol(v);
+                let out = format!(r#"{{"ok":true,"volume":{v},"groups":{}}}"#, bridge.cached_count());
+                write_resp(&mut stream, "200 OK", "application/json", out.as_bytes())
+            }
+            Some(VolCmd::Delta(d)) => {
+                bridge.enqueue_delta(d);
+                let out = format!(r#"{{"ok":true,"delta":{d},"groups":{}}}"#, bridge.cached_count());
+                write_resp(&mut stream, "200 OK", "application/json", out.as_bytes())
+            }
+            None => write_resp(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"bad volume"}"#,
             ),
         },
         ("POST", "/sonos/mute") => match parse_mute(&body) {
-            Some(muted) => match state.set_mute(muted) {
-                Ok(n) => {
-                    let out = format!(r#"{{"ok":true,"muted":{muted},"groups":{n}}}"#);
-                    write_resp(&mut stream, "200 OK", "application/json", out.as_bytes())
-                }
-                Err(e) => {
-                    let out = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e));
-                    write_resp(
-                        &mut stream,
-                        "502 Bad Gateway",
-                        "application/json",
-                        out.as_bytes(),
-                    )
-                }
-            },
+            Some(muted) => {
+                bridge.enqueue_mute(muted);
+                let out = format!(r#"{{"ok":true,"muted":{muted},"groups":{}}}"#, bridge.cached_count());
+                write_resp(&mut stream, "200 OK", "application/json", out.as_bytes())
+            }
             None => write_resp(
                 &mut stream,
                 "400 Bad Request",
@@ -282,14 +588,29 @@ fn write_resp(
     stream.flush()
 }
 
-fn discover_coordinators(agent: &ureq::Agent, seed: Option<&str>) -> Result<Vec<Coordinator>, String> {
-    let origins = if let Some(s) = seed {
-        vec![normalize_origin(s)]
-    } else {
-        ssdp_discover_origins()?
-    };
+fn discover_coordinators(
+    agent: &ureq::Agent,
+    seed: Option<&str>,
+    hints: &[String],
+) -> Result<Vec<Coordinator>, String> {
+    if let Some(s) = seed {
+        return query_topology_origins(agent, &[normalize_origin(s)]);
+    }
+    // every Sonos player serves the full household topology (~8ms), avoiding 1.2s SSDP when known
+    if !hints.is_empty()
+        && let Ok(coords) = query_topology_origins(agent, hints)
+    {
+        return Ok(coords);
+    }
+    let origins = ssdp_discover_origins()?;
+    query_topology_origins(agent, &origins)
+}
 
-    for origin in &origins {
+fn query_topology_origins(
+    agent: &ureq::Agent,
+    origins: &[String],
+) -> Result<Vec<Coordinator>, String> {
+    for origin in origins {
         if let Ok(xml) = soap_post(
             agent,
             &format!("{origin}/ZoneGroupTopology/Control"),
@@ -314,11 +635,13 @@ fn ssdp_discover_origins() -> Result<Vec<String>, String> {
 
     let mut origins = BTreeSet::new();
     let mut buf = [0_u8; 4096];
-    let deadline = Instant::now() + Duration::from_millis(1200);
-    while Instant::now() < deadline {
+    let mut deadline = Instant::now() + Duration::from_millis(1200);
+    while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+        let _ = sock.set_read_timeout(Some(rem.max(Duration::from_millis(1))));
         match sock.recv_from(&mut buf) {
             Ok((n, _)) => {
                 let text = String::from_utf8_lossy(&buf[..n]);
+                let before = origins.len();
                 for line in text.lines() {
                     if let Some((k, v)) = line.split_once(':')
                         && k.eq_ignore_ascii_case("location")
@@ -326,6 +649,10 @@ fn ssdp_discover_origins() -> Result<Vec<String>, String> {
                     {
                         origins.insert(orig);
                     }
+                }
+                // one Sonos player knows the whole household topology; cap tail wait after first hit
+                if before == 0 && !origins.is_empty() {
+                    deadline = deadline.min(Instant::now() + Duration::from_millis(150));
                 }
             }
             Err(_) => break,
@@ -337,35 +664,52 @@ fn ssdp_discover_origins() -> Result<Vec<String>, String> {
     Ok(origins.into_iter().collect())
 }
 
-fn send_all_volume(agent: &ureq::Agent, coords: &[Coordinator], delta: i32) -> Result<(), String> {
-    let body = format!(
-        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:SetRelativeGroupVolume xmlns:u="urn:schemas-upnp-org:service:GroupRenderingControl:1"><InstanceID>0</InstanceID><Adjustment>{delta}</Adjustment><AutoSnapshot>1</AutoSnapshot></u:SetRelativeGroupVolume></s:Body></s:Envelope>"#
-    );
-    coords.par_iter().try_for_each(|c| {
-        soap_post(
-            agent,
-            &format!("{}/MediaRenderer/GroupRenderingControl/Control", c.origin),
-            "urn:schemas-upnp-org:service:GroupRenderingControl:1#SetRelativeGroupVolume",
-            &body,
-        )
-        .map(|_| ())
-    })
+fn get_group_volume(agent: &ureq::Agent, origin: &str) -> Result<u8, String> {
+    let resp = soap_post(
+        agent,
+        &format!("{origin}/MediaRenderer/GroupRenderingControl/Control"),
+        "urn:schemas-upnp-org:service:GroupRenderingControl:1#GetGroupVolume",
+        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetGroupVolume xmlns:u="urn:schemas-upnp-org:service:GroupRenderingControl:1"><InstanceID>0</InstanceID></u:GetGroupVolume></s:Body></s:Envelope>"#,
+    )?;
+    parse_xml_tag_u8(&resp, "CurrentVolume").ok_or_else(|| format!("missing CurrentVolume from {origin}"))
 }
 
-fn send_all_mute(agent: &ureq::Agent, coords: &[Coordinator], muted: bool) -> Result<(), String> {
+fn snapshot_group_volume(agent: &ureq::Agent, origin: &str) -> Result<(), String> {
+    soap_post(
+        agent,
+        &format!("{origin}/MediaRenderer/GroupRenderingControl/Control"),
+        "urn:schemas-upnp-org:service:GroupRenderingControl:1#SnapshotGroupVolume",
+        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:SnapshotGroupVolume xmlns:u="urn:schemas-upnp-org:service:GroupRenderingControl:1"><InstanceID>0</InstanceID></u:SnapshotGroupVolume></s:Body></s:Envelope>"#,
+    )
+    .map(|_| ())
+}
+
+fn set_group_volume(agent: &ureq::Agent, origin: &str, vol: u8) -> Result<(), String> {
+    let v = vol.min(100);
+    let body = format!(
+        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:SetGroupVolume xmlns:u="urn:schemas-upnp-org:service:GroupRenderingControl:1"><InstanceID>0</InstanceID><DesiredVolume>{v}</DesiredVolume></u:SetGroupVolume></s:Body></s:Envelope>"#
+    );
+    soap_post(
+        agent,
+        &format!("{origin}/MediaRenderer/GroupRenderingControl/Control"),
+        "urn:schemas-upnp-org:service:GroupRenderingControl:1#SetGroupVolume",
+        &body,
+    )
+    .map(|_| ())
+}
+
+fn set_group_mute(agent: &ureq::Agent, origin: &str, muted: bool) -> Result<(), String> {
     let flag = i32::from(muted);
     let body = format!(
         r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:SetGroupMute xmlns:u="urn:schemas-upnp-org:service:GroupRenderingControl:1"><InstanceID>0</InstanceID><DesiredMute>{flag}</DesiredMute></u:SetGroupMute></s:Body></s:Envelope>"#
     );
-    coords.par_iter().try_for_each(|c| {
-        soap_post(
-            agent,
-            &format!("{}/MediaRenderer/GroupRenderingControl/Control", c.origin),
-            "urn:schemas-upnp-org:service:GroupRenderingControl:1#SetGroupMute",
-            &body,
-        )
-        .map(|_| ())
-    })
+    soap_post(
+        agent,
+        &format!("{origin}/MediaRenderer/GroupRenderingControl/Control"),
+        "urn:schemas-upnp-org:service:GroupRenderingControl:1#SetGroupMute",
+        &body,
+    )
+    .map(|_| ())
 }
 
 fn soap_post(agent: &ureq::Agent, url: &str, action: &str, xml: &str) -> Result<String, String> {
@@ -374,11 +718,21 @@ fn soap_post(agent: &ureq::Agent, url: &str, action: &str, xml: &str) -> Result<
         .post(url)
         .header("Content-Type", "text/xml; charset=\"utf-8\"")
         .header("SOAPACTION", &soap_hdr)
+        // Sonos UPnP closes idle sockets aggressively; fresh TCP (~0.3ms on LAN) avoids stale-EOF on POST
+        .header("Connection", "close")
         .send(xml)
         .map_err(|e| format!("POST {url}: {e}"))?
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("read {url}: {e}"))
+}
+
+fn parse_xml_tag_u8(xml: &str, tag: &str) -> Option<u8> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let s = xml.find(&open)? + open.len();
+    let e = xml[s..].find(&close)?;
+    xml[s..s + e].trim().parse::<u8>().ok().map(|v| v.min(100))
 }
 
 pub fn parse_coordinators(raw_xml: &str) -> Vec<Coordinator> {
@@ -460,17 +814,45 @@ fn normalize_origin(seed: &str) -> String {
     }
 }
 
-pub fn parse_delta(body: &str) -> Option<i32> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolCmd {
+    Absolute(u8),
+    Delta(i32),
+}
+
+pub fn parse_vol(body: &str) -> Option<u8> {
     let s = body.trim();
     if let Ok(v) = s.parse::<i32>() {
-        return Some(v);
+        return (0..=100).contains(&v).then_some(v as u8);
     }
-    let idx = s.find("delta")?;
-    let tail = s[idx + 5..].trim_start_matches(['"', ':', ' ']);
+    let idx = s.find("volume").or_else(|| s.find("anchor"))?;
+    let tail = s[idx..].split_once(':')?.1.trim();
     let end = tail
-        .find(|c: char| !c.is_ascii_digit() && c != '-' && c != '+')
+        .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(tail.len());
-    tail[..end].parse::<i32>().ok()
+    tail[..end].parse::<u8>().ok().map(|v| v.min(100))
+}
+
+/// bare unsigned integer "0".."100" or "v:35" -> Absolute; signed "+2"/"-3" or {"delta":N} -> Delta
+pub fn parse_vol_cmd(body: &str) -> Option<VolCmd> {
+    let s = body.trim();
+    if let Some(rest) = s.strip_prefix("v:") {
+        return rest.trim().parse::<u8>().ok().map(|v| VolCmd::Absolute(v.min(100)));
+    }
+    if s.starts_with('+') || s.starts_with('-') {
+        return s.parse::<i32>().ok().map(VolCmd::Delta);
+    }
+    if let Ok(v) = s.parse::<u8>() {
+        return Some(VolCmd::Absolute(v.min(100)));
+    }
+    if let Some(idx) = s.find("delta") {
+        let tail = s[idx + 5..].trim_start_matches(['"', ':', ' ']);
+        let end = tail
+            .find(|c: char| !c.is_ascii_digit() && c != '-' && c != '+')
+            .unwrap_or(tail.len());
+        return tail[..end].parse::<i32>().ok().map(VolCmd::Delta);
+    }
+    parse_vol(s).map(VolCmd::Absolute)
 }
 
 pub fn parse_mute(body: &str) -> Option<bool> {
@@ -501,6 +883,33 @@ fn json_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn anchored_volume_mapping_invariants_exhaustive() {
+        for o0 in 0..=100_u8 {
+            for s0 in 0..=100_u8 {
+                assert_eq!(map_anchored_volume(o0, s0, 0), 0);
+                assert_eq!(map_anchored_volume(o0, s0, 100), 100);
+                if o0 > 0 && o0 < 100 {
+                    assert_eq!(map_anchored_volume(o0, s0, o0), s0);
+                }
+                let mut prev = 0;
+                for v in 0..=100_u8 {
+                    let cur = map_anchored_volume(o0, s0, v);
+                    assert!(cur >= prev, "non-monotonic at o0={o0}, s0={s0}, v={v}: {cur} < {prev}");
+                    assert!(cur <= 100);
+                    prev = cur;
+                }
+            }
+        }
+        // exact zero convergence + reversible return to balanced room levels
+        assert_eq!(map_anchored_volume(20, 40, 20), 40);
+        assert_eq!(map_anchored_volume(20, 40, 10), 20);
+        assert_eq!(map_anchored_volume(20, 40, 0), 0);
+        assert_eq!(map_anchored_volume(20, 40, 20), 40);
+        // starting from 0 -> 1:1
+        assert_eq!(map_anchored_volume(0, 0, 24), 24);
+    }
 
     #[test]
     fn parses_grouped_ungrouped_and_skips_invisible_satellites() {
@@ -544,11 +953,15 @@ mod tests {
     }
 
     #[test]
-    fn parses_plain_and_json_payloads() {
-        assert_eq!(parse_delta("+2"), Some(2));
-        assert_eq!(parse_delta("-3\n"), Some(-3));
-        assert_eq!(parse_delta(r#"{"delta": -4}"#), Some(-4));
-        assert_eq!(parse_delta("nope"), None);
+    fn parses_absolute_delta_and_mute_payloads() {
+        assert_eq!(parse_vol_cmd("35"), Some(VolCmd::Absolute(35)));
+        assert_eq!(parse_vol_cmd("v:0"), Some(VolCmd::Absolute(0)));
+        assert_eq!(parse_vol_cmd("v:120"), Some(VolCmd::Absolute(100)));
+        assert_eq!(parse_vol_cmd("+2"), Some(VolCmd::Delta(2)));
+        assert_eq!(parse_vol_cmd("-3\n"), Some(VolCmd::Delta(-3)));
+        assert_eq!(parse_vol_cmd(r#"{"delta": -4}"#), Some(VolCmd::Delta(-4)));
+        assert_eq!(parse_vol_cmd("nope"), None);
+        assert_eq!(parse_vol("24"), Some(24));
         assert_eq!(parse_mute("1"), Some(true));
         assert_eq!(parse_mute("0"), Some(false));
         assert_eq!(parse_mute(r#"{"muted":true}"#), Some(true));
