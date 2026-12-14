@@ -1,0 +1,122 @@
+use crate::{fetch, manifest};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+const MACOS_JSC: &str =
+    "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc";
+
+#[derive(Debug, Clone)]
+pub struct VerifySummary {
+    pub asset_refs_checked: usize,
+    pub runtime_engine: String,
+    pub runtime_lines: Vec<String>,
+}
+
+pub fn verify_site(
+    upstream: &Path,
+    dist: &Path,
+    js_test_path: &Path,
+) -> Result<VerifySummary, String> {
+    let _report = crate::build_site(upstream, dist)?;
+
+    let html = fs::read_to_string(dist.join("index.html")).map_err(|e| e.to_string())?;
+    let js = fs::read_to_string(dist.join("assets").join(manifest::UPSTREAM_JS_NAME))
+        .map_err(|e| e.to_string())?;
+    let css = fs::read_to_string(dist.join("assets").join(manifest::UPSTREAM_CSS_NAME))
+        .map_err(|e| e.to_string())?;
+    let cname = fs::read_to_string(dist.join("CNAME")).map_err(|e| e.to_string())?;
+
+    let checks: [(&str, bool); 11] = [
+        ("sentry stripped", !html.contains("sentry.io")),
+        ("fast.fonts.net stripped", !js.contains("fast.fonts.net")),
+        ("orthoplay.com/check.js stripped", !js.contains("orthoplay.com/check.js")),
+        ("no scroll-wheel volume listener", !js.contains(r#"addEventListener("wheel""#)),
+        ("state[i] ref error removed", !js.contains("state[i]")),
+        ("cookie spacer suppressed", !js.contains(r#"dispatchEvent("show-cookie-bar",!0)"#)),
+        ("header 1px bleed patched", css.contains("top:-2px;left:0;padding-top:2px;background-color:#1a1a1a")),
+        ("no width:intrinsic", !css.contains("width:intrinsic")),
+        ("no width:instrinsic", !css.contains("width:instrinsic")),
+        ("no -moz-max-content", !css.contains("-moz-max-content")),
+        ("CNAME matches domain", cname.trim() == manifest::SITE_DOMAIN),
+    ];
+    for (desc, ok) in checks {
+        if !ok {
+            return Err(format!("invariant failed: {desc}"));
+        }
+    }
+
+    let mut refs = BTreeSet::new();
+    fetch::collect_asset_refs(&html, &mut refs);
+    fetch::collect_asset_refs(&css, &mut refs);
+    if refs.len() < 25 {
+        return Err(format!("expected >= 25 assets, found {}", refs.len()));
+    }
+    for rel in &refs {
+        let full = dist.join(rel.trim_start_matches('/'));
+        let meta =
+            fs::metadata(&full).map_err(|_| format!("missing asset in dist/: {rel}"))?;
+        if !meta.is_file() || meta.len() == 0 {
+            return Err(format!("empty asset in dist/: {rel}"));
+        }
+    }
+
+    let dist_js = dist.join("assets").join(manifest::UPSTREAM_JS_NAME);
+    let (engine, stdout) = run_js_harness(js_test_path, &dist_js)?;
+    let runtime_lines = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+
+    Ok(VerifySummary {
+        asset_refs_checked: refs.len(),
+        runtime_engine: engine,
+        runtime_lines,
+    })
+}
+
+fn run_js_harness(test_file: &Path, dist_js: &Path) -> Result<(String, String), String> {
+    if Path::new(MACOS_JSC).exists() {
+        let out = Command::new(MACOS_JSC)
+            .arg(test_file)
+            .arg("--")
+            .arg(dist_js)
+            .output()
+            .map_err(|e| format!("spawn jsc: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "jsc failed:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        return Ok((
+            "JavaScriptCore".to_owned(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ));
+    }
+
+    // linux ci uses node; shim jsc's load()/print()/arguments globals
+    let wrapper = "const fs=require('fs');globalThis.load=p=>(0,eval)(fs.readFileSync(p,'utf8'));globalThis.print=console.log;const a=process.argv.slice(2);new Function('arguments',fs.readFileSync(a[0],'utf8'))(a.slice(1));";
+    let out = Command::new("node")
+        .arg("-e")
+        .arg(wrapper)
+        .arg(test_file)
+        .arg(dist_js)
+        .output()
+        .map_err(|e| format!("spawn node: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "node failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok((
+        "Node.js".to_owned(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    ))
+}

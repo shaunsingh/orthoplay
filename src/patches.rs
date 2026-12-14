@@ -1,0 +1,297 @@
+use crate::patch::{MatchRule, Patch};
+
+pub const JS_PATCHES: &[Patch] = &[
+    // upstream gated prev/next on supports_seek (false under airplay), keep supports_seek only for podcast +-15s
+    Patch {
+        id: "prev_button_supports_skip",
+        rationale: "gate big prev tile on supports_skip (supports_seek only for spotify:episode)",
+        rule: MatchRule::ExactOnce,
+        target: r#"Orthoplay.Player.Prev=function(t){this.player=t;var e=this;this.html=$.makebuilder(function(){var t=$.div(".button.line-br.prev.clickable",this._svg=$.div(".svgwrap"));this._svg.innerHTML=Asset.unpack_svg("prev");var e=svgUtils(this._svg);return this._btn=$(e.find("btn").elm),this._seek=$(e.find("seek").elm),this.setModeSeek(!1),t.onclick=_.bind(this.click,this),t}),this.setModeSeek=function(t){this.isSeek=t,this._btn.applyClass("hidden",t),this._seek.applyClass("hidden",!t)},this.click=function(){var t=$(this.__node__);if(t.hasClass("clickable"))if(t.addClass("clicked"),setTimeout(function(){t.removeClass("clicked")},100),this.isSeek){var e=(this._position*this._duration_ms-15e3)/this._duration_ms;e=(e=1<e?1:e)<0?0:e,client.track_seek(e)}else client.track_skip_to_prev()},this.sourceChanged=_.bind(function(t,e){$(this.__node__).applyClass("clickable",t.supports_seek),$(this.__node__).applyClass("inactive",!t.supports_seek),e&&($(this.__node__).applyClass("inactive",!0),$(this.__node__).applyClass("clickable",!1))},this),$.subscribeEvent("source-changed",this.sourceChanged),$.subscribeEvent("switchTrack",function(t){e.setModeSeek(t&&t.url&&t.url&&t.url.startsWith("spotify:episode")),t&&(e._duration_ms=t.duration_ms)}),"#,
+        replacement: r#"Orthoplay.Player.Prev=function(t){this.player=t;this._position=0;this._duration_ms=0;this._source=null;this._restricted=!1;var e=this;this.html=$.makebuilder(function(){var t=$.div(".button.line-br.prev.clickable",this._svg=$.div(".svgwrap"));this._svg.innerHTML=Asset.unpack_svg("prev");var e=svgUtils(this._svg);return this._btn=$(e.find("btn").elm),this._seek=$(e.find("seek").elm),this.setModeSeek(!1),t.onclick=_.bind(this.click,this),t}),this.updateAvailability=function(){if(!this.__node__||!this._source)return;var ok=!this._restricted&&(this.isSeek?!!this._source.supports_seek:!!this._source.supports_skip);$(this.__node__).applyClass("clickable",ok);$(this.__node__).applyClass("inactive",!ok)},this.setModeSeek=function(t){this.isSeek=!!(t&&(!this._source||this._source.supports_seek)),this._btn.applyClass("hidden",this.isSeek),this._seek.applyClass("hidden",!this.isSeek),this.updateAvailability()},this.click=function(){var t=$(this.__node__);if(t.hasClass("clickable"))if(t.addClass("clicked"),setTimeout(function(){t.removeClass("clicked")},100),this.isSeek&&this._duration_ms>0){var e=((this._position||0)*this._duration_ms-15e3)/this._duration_ms;e=(e=1<e?1:e)<0?0:e,client.track_seek(e)}else client.track_skip_to_prev()},this.sourceChanged=_.bind(function(t,e){this._source=t,this._restricted=!!e,this.setModeSeek(this.isSeek&&!!t.supports_seek),this.updateAvailability()},this),$.subscribeEvent("source-changed",this.sourceChanged),$.subscribeEvent("switchTrack",function(t){e.setModeSeek(!!(t&&t.url&&t.url.startsWith("spotify:episode"))),t&&(e._duration_ms=t.duration_ms||0)}),"#,
+    },
+    Patch {
+        id: "next_button_supports_skip",
+        rationale: "gate big next tile on supports_skip (supports_seek only for spotify:episode)",
+        rule: MatchRule::ExactOnce,
+        target: r#"Orthoplay.Player.Next=function(t){this.player=t;var e=this;this.html=$.makebuilder(function(){var t=$.div(".button.line-b.next.clickable",this._svg=$.div(".svgwrap"));this._svg.innerHTML=Asset.unpack_svg("next");var e=svgUtils(this._svg);return this._btn=$(e.find("btn").elm),this._seek=$(e.find("seek").elm),this.setModeSeek(!1),t.onclick=_.bind(this.click,this),t}),this.setModeSeek=function(t){this.isSeek=t,this._btn.applyClass("hidden",t),this._seek.applyClass("hidden",!t)},this.click=function(){var t=$(this.__node__);if(t.hasClass("clickable"))if(t.addClass("clicked"),setTimeout(function(){t.removeClass("clicked")},100),this.isSeek){var e=(this._position*this._duration_ms+15e3)/this._duration_ms;e=(e=1<e?1:e)<0?0:e,client.track_seek(e)}else client.track_skip_to_next()},this.sourceChanged=_.bind(function(t,e){$(this.__node__).applyClass("clickable",t.supports_seek),$(this.__node__).applyClass("inactive",!t.supports_seek),e&&($(this.__node__).applyClass("inactive",!0),$(this.__node__).applyClass("clickable",!1))},this),$.subscribeEvent("source-changed",this.sourceChanged),$.subscribeEvent("switchTrack",function(t){e.setModeSeek(t&&t.url&&t.url&&t.url.startsWith("spotify:episode")),t&&(e._duration_ms=t.duration_ms)}),"#,
+        replacement: r#"Orthoplay.Player.Next=function(t){this.player=t;this._position=0;this._duration_ms=0;this._source=null;this._restricted=!1;var e=this;this.html=$.makebuilder(function(){var t=$.div(".button.line-b.next.clickable",this._svg=$.div(".svgwrap"));this._svg.innerHTML=Asset.unpack_svg("next");var e=svgUtils(this._svg);return this._btn=$(e.find("btn").elm),this._seek=$(e.find("seek").elm),this.setModeSeek(!1),t.onclick=_.bind(this.click,this),t}),this.updateAvailability=function(){if(!this.__node__||!this._source)return;var ok=!this._restricted&&(this.isSeek?!!this._source.supports_seek:!!this._source.supports_skip);$(this.__node__).applyClass("clickable",ok);$(this.__node__).applyClass("inactive",!ok)},this.setModeSeek=function(t){this.isSeek=!!(t&&(!this._source||this._source.supports_seek)),this._btn.applyClass("hidden",this.isSeek),this._seek.applyClass("hidden",!this.isSeek),this.updateAvailability()},this.click=function(){var t=$(this.__node__);if(t.hasClass("clickable"))if(t.addClass("clicked"),setTimeout(function(){t.removeClass("clicked")},100),this.isSeek&&this._duration_ms>0){var e=((this._position||0)*this._duration_ms+15e3)/this._duration_ms;e=(e=1<e?1:e)<0?0:e,client.track_seek(e)}else client.track_skip_to_next()},this.sourceChanged=_.bind(function(t,e){this._source=t,this._restricted=!!e,this.setModeSeek(this.isSeek&&!!t.supports_seek),this.updateAvailability()},this),$.subscribeEvent("source-changed",this.sourceChanged),$.subscribeEvent("switchTrack",function(t){e.setModeSeek(!!(t&&t.url&&t.url.startsWith("spotify:episode"))),t&&(e._duration_ms=t.duration_ms||0)}),"#,
+    },
+    // fresh origins lack dismissed-privacy cookie so BarCookies unhides a 50px black spacer row
+    Patch {
+        id: "bar_cookies_suppress_spacer",
+        rationale: "suppress te privacy cookie bar so _cookierow never adds a 50px gap",
+        rule: MatchRule::ExactOnce,
+        target: r#"var i=Cookie.getValue("dismissed-privacy",!1);(orthoplay.is_standalone||orthoplay.is_phonegap)&&(i=!0),i||setTimeout(function(){$.dispatchEvent("show-cookie-bar",!0)},0);"#,
+        replacement: "var i=!0;",
+    },
+    Patch {
+        id: "transport_head_drag_guard",
+        rationale: "prevent track_seek(undefined) on non-seekable airplay drag",
+        rule: MatchRule::ExactOnce,
+        target: "this.headDragStart=function(t){this.canseek&&(this.interacting=!0,this.seek(t))},this.headDragMove=function(t){this.seek(t)},this.headDragEnd=function(){client.track_seek(this.seekTime),setTimeout(_.bind(function(){this.interacting=!1},this),250)}",
+        replacement: r#"this.headDragStart=function(t){this.canseek&&(this.interacting=!0,this.seek(t))},this.headDragMove=function(t){this.canseek&&this.interacting&&this.seek(t)},this.headDragEnd=function(){this.canseek&&this.interacting&&("number"==typeof this.seekTime&&isFinite(this.seekTime)&&client.track_seek(this.seekTime),setTimeout(_.bind(function(){this.interacting=!1},this),250))}"#,
+    },
+    Patch {
+        id: "transport_settitle_loop_guard",
+        rationale: "bound svg title truncation loop on zero-width/cjk rects",
+        rule: MatchRule::ExactOnce,
+        target: r#"else for(;s.getRect().width>r;)t=t.substring(0,t.length-6),e(t+="...");"#,
+        replacement: r#"else for(;r>20&&t.length>4&&s.getRect().width>r;)t=t.substring(0,t.length-6),e(t+="...");"#,
+    },
+    Patch {
+        id: "transport_prev_next_guard",
+        rationale: "gate bottom transport prev/next on canskip and share podcast seek",
+        rule: MatchRule::ExactOnce,
+        target: "this.controlPlay=function(){this.canplaystop&&(this.isPlaying?client.playback_stop():client.playback_start())},this.controlPrev=function(){client.track_skip_to_prev()},this.controlNext=function(){client.track_skip_to_next()}",
+        replacement: "this.controlPlay=function(){this.canplaystop&&(this.isPlaying?client.playback_stop():client.playback_start())},this.controlPrev=function(){this.canskip&&(this.player&&this.player.prev?this.player.prev.click():client.track_skip_to_prev())},this.controlNext=function(){this.canskip&&(this.player&&this.player.next?this.player.next.click():client.track_skip_to_next())}",
+    },
+    // fixes center-click n==0 NaN, mid-drag jump-back, missing remote ring timestamp, 200ms->60ms throttle
+    Patch {
+        id: "orthoremote_wheel_fixes",
+        rationale: "fix center-click nan, mid-drag jitter, ring debounce, 60ms throttle",
+        rule: MatchRule::ExactOnce,
+        target: r#"this.dragStart=function(t){window.volume_hud&&window.volume_hud.showVolume(!1,!0),this.wrapper.applyClass("interacting",!0),this.offset=this.wrapper.offset(),this.cc=this.normalizedCoord(t),this.updateView()},this.dragMove=function(t){var e,i;this.pc=e=this.cc,this.cc=i=this.normalizedCoord(t);var s,n=Math.max(-1,Math.min(1,e.x*i.x+e.y*i.y)),o=-180*Math.acos(n)/Math.PI,r=0<e.x*i.y-e.y*i.x?-1:1,a=i.l/this.radius,l=1*(s=r*(.6<a?1:a<.3?0:a)*o)/3;this.change_volume(l),this.rotate(s)},this.dragEnd=function(){this.wrapper.applyClass("interacting",!1),null===n&&(n=setTimeout(_.bind(function(){window.volume_hud&&window.volume_hud.showVolume(!1,!1),(n=null)!==this.incoming_volume&&(this.volume=this.incoming_volume,this.incoming_volume=null,this.updateView())},this),200))},this.rotate=function(t){this.rotation+=t,360<this.rotation?this.rotation=this.rotation%360:this.rotation<-360&&(this.rotation=this.rotation%360),this.updateView()},this.updateView=function(){var t=this.rotation*Math.PI/180,e=Math.cos(t)*this.radius+this.unit/2,i=Math.sin(t)*this.radius+this.unit/2;this._inner.elm.setAttribute("cx",e),this._inner.elm.setAttribute("cy",i),this._voltext.elm.textContent=""+Math.round(this.volume)},this.normalizedCoord=function(t){var e=t.touches?t.touches[0].pageX:t.pageX,i=t.touches?t.touches[0].pageY:t.pageY,s=this.__node__.clientWidth;e=this.offset.x+s/2-e,i=this.offset.y+s/2-i;var n=Math.sqrt(e*e+i*i);return{x:e/n,y:i/n,l:n}};var s=0,e=!1,o=0;this.change_volume=function(t){if(s+=t,1<=Math.abs(s)){var e=s<1?Math.ceil(s):Math.floor(s);i.volume+=e,s=0,this.change_by(e)}i.volume=i.volume<0?Math.max(i.volume,0):Math.min(i.volume,100)},this.change_by=function(t){o+=t,e||(setTimeout(function(){client.group_change_volume(o),o=0,e=!1},200),e=!0)},$.subscribeEvent("setColor",_.bind(function(t){var e=window.fill_colors[t],i=window.text_colors[t];this._outer.elm.setAttribute("fill",e),this._inner.elm.setAttribute("fill",i)},this));var r=null,a=null;$.subscribeEvent("volumeUpdated",_.bind(function(t,e){if(null!==n?this.incoming_volume=t:this.volume=t,this.updateView(),this.player.speaker&&e!==this.player.speaker.sid&&this.player.speaker.clients[e]){var i=this.player.speaker.clients[e].color_index,s=window.fill_colors[i];this._access.elm.setAttribute("fill",s),this._access.elm.setAttribute("stroke",s),$(this.html()).addClass("accessing"),null===a&&(a=setInterval(_.bind(function(){r+500<Date.now()&&($(this.html()).removeClass("accessing"),clearInterval(a),a=null)},this),1e3))}},this))"#,
+        replacement: r#"this._dragging=!1,this.dragStart=function(t){this._dragging=!0,window.volume_hud&&window.volume_hud.showVolume(!1,!0),this.wrapper.applyClass("interacting",!0),this.offset=this.wrapper.offset(),this.cc=this.normalizedCoord(t),this.updateView()},this.dragMove=function(t){var e,i;this.pc=e=this.cc,this.cc=i=this.normalizedCoord(t);if(!e||!i||!e.l||!i.l)return;var s,n=Math.max(-1,Math.min(1,e.x*i.x+e.y*i.y)),o=-180*Math.acos(n)/Math.PI,r=0<e.x*i.y-e.y*i.x?-1:1,a=i.l/this.radius,l=1*(s=r*(.6<a?1:a<.3?0:a)*o)/3;isFinite(l)&&isFinite(s)&&(this.change_volume(l),this.rotate(s))},this.dragEnd=function(){this._dragging=!1,this.wrapper.applyClass("interacting",!1),null===n&&(n=setTimeout(_.bind(function(){window.volume_hud&&window.volume_hud.showVolume(!1,!1),(n=null)!==this.incoming_volume&&(this.volume=this.incoming_volume,this.incoming_volume=null,this.updateView())},this),200))},this.rotate=function(t){isFinite(t)&&(this.rotation+=t,360<this.rotation?this.rotation=this.rotation%360:this.rotation<-360&&(this.rotation=this.rotation%360),this.updateView())},this.updateView=function(){var t=this.rotation*Math.PI/180,e=Math.cos(t)*this.radius+this.unit/2,i=Math.sin(t)*this.radius+this.unit/2;this._inner.elm.setAttribute("cx",e),this._inner.elm.setAttribute("cy",i),this._voltext.elm.textContent=""+Math.round(this.volume)},this.normalizedCoord=function(t){var e=t.touches?t.touches[0].pageX:t.pageX,i=t.touches?t.touches[0].pageY:t.pageY,s=this.__node__.clientWidth;e=this.offset.x+s/2-e,i=this.offset.y+s/2-i;var n=Math.sqrt(e*e+i*i);return n<1e-3?{x:1,y:0,l:0}:{x:e/n,y:i/n,l:n}};var s=0,e=!1,o=0;this.change_volume=function(t){if(s+=t,1<=Math.abs(s)){var e=s<0?Math.ceil(s):Math.floor(s);i.volume+=e,s-=e,this.change_by(e)}i.volume=i.volume<0?Math.max(i.volume,0):Math.min(i.volume,100)},this.change_by=function(t){o+=t,e||(setTimeout(function(){window.client&&o&&client.group_change_volume(o),o=0,e=!1},60),e=!0)},$.subscribeEvent("setColor",_.bind(function(t){var e=window.fill_colors[t],i=window.text_colors[t];this._outer.elm.setAttribute("fill",e),this._inner.elm.setAttribute("fill",i)},this));var r=0,a=null;$.subscribeEvent("volumeUpdated",_.bind(function(t,e){if((this._dragging||null!==n)?this.incoming_volume=t:this.volume=t,this.updateView(),this.player.speaker&&e!==this.player.speaker.sid&&this.player.speaker.clients[e]){r=Date.now();var i=this.player.speaker.clients[e].color_index,s=window.fill_colors[i];this._access.elm.setAttribute("fill",s),this._access.elm.setAttribute("stroke",s),$(this.html()).addClass("accessing"),null===a&&(a=setInterval(_.bind(function(){r+500<Date.now()&&($(this.html()).removeClass("accessing"),clearInterval(a),a=null)},this),250))}},this))"#,
+    },
+    Patch {
+        id: "key_manager_fixes",
+        rationale: "restore space/arrows/mute/eq/esc shortcuts w/ input focus guard",
+        rule: MatchRule::ExactOnce,
+        target: "function KeyManager(e){document.onkeydown=function(t){t.stopPropagation(),e.state===e.STATE_PLAYER&&(37===t.keyCode?client.group_change_volume(-4):39===t.keyCode&&client.group_change_volume(4))},document.onkeyup=function(t){t.stopPropagation(),e.state===e.STATE_PLAYER||(t.keyCode,32===t.keyCode||t.keyCode)}}",
+        replacement: r#"function KeyManager(e){document.onkeydown=function(t){var tg=t.target&&t.target.tagName;if(tg==="INPUT"||tg==="TEXTAREA"||tg==="SELECT")return;var k=t.keyCode;if(27===k){if(e.state===e.STATE_LOBBY&&e.lobby){t.preventDefault();if(e.lobby.currentScreen&&e.lobby.currentScreen!==e.lobby.first)e.lobby.pop();else if(e.connection_manager&&e.connection_manager.isConnected())e.showPlayer()}else if(e.state===e.STATE_PLAYER){$.dispatchEvent("showtoolmenu",!1)}return}if(e.state!==e.STATE_PLAYER||!window.client)return;if(32===k){t.preventDefault();e.player&&e.player.play&&e.player.play.click()}else if(37===k){t.preventDefault();e.player&&e.player.prev&&e.player.prev.click()}else if(39===k){t.preventDefault();e.player&&e.player.next&&e.player.next.click()}else if(38===k){t.preventDefault();client.group_change_volume(t.shiftKey?1:2)}else if(40===k){t.preventDefault();client.group_change_volume(t.shiftKey?-1:-2)}else if(77===k){var sp=e.connection_manager&&e.connection_manager.active_speaker;sp&&client.speaker_set_mute_state(sp.mac,!sp.muted)}else if(49===k){e.player&&e.player.eq&&e.player.eq.clickBass()}else if(50===k){e.player&&e.player.eq&&e.player.eq.clickMid()}else if(51===k){e.player&&e.player.eq&&e.player.eq.clickTreble()}}}"#,
+    },
+    Patch {
+        id: "socket_onmessage_ref_error",
+        rationale: "fix ReferenceError on unknown ws frames (undefined state[i])",
+        rule: MatchRule::ExactOnce,
+        target: r#"n?n(e):(console.log("unknown message",state[i]),Raven.captureMessage("unknown socket message "+state[i].update))"#,
+        replacement: r#"n?n(e):console.log("unknown message",e)"#,
+    },
+    Patch {
+        id: "responder_handle_state_global_i",
+        rationale: "fix implicit window.i leak in OD11.Responder._handle_state",
+        rule: MatchRule::ExactOnce,
+        target: r#"this._handle_state=function(t){for(i=0;i<t.length;i++){var e=h.od11.sock.response_proxy[t[i].update];e?e(t[i]):(console.log("unknown state update message",t[i]),Raven.captureMessage("unknown socket message "+t[i].update))}}"#,
+        replacement: r#"this._handle_state=function(t){for(var i=0;i<t.length;i++){var e=h.od11.sock.response_proxy[t[i].update];e?e(t[i]):console.log("unknown state update message",t[i])}}"#,
+    },
+    Patch {
+        id: "responder_client_color_null_guard",
+        rationale: "guard client_color_changed against unknown sid",
+        rule: MatchRule::ExactOnce,
+        target: r#"this.client_color_changed=function(t,e){this.od11.sid===e&&$.dispatchEvent("setColor",t),$.dispatchEvent("client-color-changed",e,t),this.od11.clients[e].color_index=t}"#,
+        replacement: r#"this.client_color_changed=function(t,e){this.od11.sid===e&&$.dispatchEvent("setColor",t),$.dispatchEvent("client-color-changed",e,t),this.od11.clients[e]&&(this.od11.clients[e].color_index=t)}"#,
+    },
+    Patch {
+        id: "resize_manager_null_guard",
+        rationale: "guard ResizeManager before #configurator mounts",
+        rule: MatchRule::ExactOnce,
+        target: r#"this._configurator||(this._configurator=document.getElementById("configurator")),this._configurator.style.paddingRight=640<t?Math.floor(.5*e)%5+"px":"0px""#,
+        replacement: r#"this._configurator||(this._configurator=document.getElementById("configurator")),this._configurator&&(this._configurator.style.paddingRight=640<t?Math.floor(.5*e)%5+"px":"0px")"#,
+    },
+    Patch {
+        id: "not_master_connection_manager_arg",
+        rationale: "pass ConnectionManager to new OD11(t, this) on notMaster",
+        rule: MatchRule::ExactOnce,
+        target: r#"$.subscribeEvent("notMaster",_.bind(function(t){var e=this.getSpeakerByIp(t);e===undefined&&(e=new OD11(t)),this.connect(e)},t))"#,
+        replacement: r#"$.subscribeEvent("notMaster",_.bind(function(t){var e=this.getSpeakerByIp(t);e===undefined&&(e=new OD11(t,this)),this.connect(e)},t))"#,
+    },
+    Patch {
+        id: "odscanner_undefined_ip_guard",
+        rationale: "guard ODScanner.scan against empty ip",
+        rule: MatchRule::ExactOnce,
+        target: r#"s.scan=function(t){console.log("scanning:",t);var e=this;this.ip=t,this.img.src="http://"+t+this.od.imagePath+"?ts="+(new Date).getTime(),this.timeout=setTimeout(function(){null!==e.timeout&&e.onerror()},4e3)}"#,
+        replacement: r#"s.scan=function(t){if(!t)return this.od.afterFailedScan();console.log("scanning:",t);var e=this;this.ip=t,this.img.src="http://"+t+this.od.imagePath+"?ts="+(new Date).getTime(),this.timeout=setTimeout(function(){null!==e.timeout&&e.onerror()},4e3)}"#,
+    },
+    Patch {
+        id: "add_dev_client_methods",
+        rationale: "expose dev_get_status and dev_get_speaker_info rpcs",
+        rule: MatchRule::ExactOnce,
+        target: r#"n.track_skip_to_prev=function(){n.send("track_skip_to_prev",{})}}"#,
+        replacement: r#"n.track_skip_to_prev=function(){n.send("track_skip_to_prev",{})},n.dev_get_status=function(){n.send("dev_get_status",{})},n.dev_get_speaker_info=function(){n.send("dev_get_speaker_info",{})}}"#,
+    },
+    Patch {
+        id: "responder_dev_speaker_info",
+        rationale: "capture svn_rev/primary/mode from dev_speaker_info",
+        rule: MatchRule::ExactOnce,
+        target: "this.dev_speaker_info=function(){},",
+        replacement: r#"this.dev_speaker_info=function(t,e,i,s){this.od11.dev_svn_rev=s,this.od11.dev_primary=i,this.od11.dev_mode=e,$.dispatchEvent("dev-telemetry",this.od11)},"#,
+    },
+    Patch {
+        id: "responder_dev_status",
+        rationale: "capture bass/treble mute and mode from dev_status",
+        rule: MatchRule::ExactOnce,
+        target: "this.dev_status=function(){},",
+        replacement: r#"this.dev_status=function(t,e,i,s){this.od11.dev_bass_mute=t,this.od11.dev_treble_mute=s,this.od11.dev_mode=i,$.dispatchEvent("dev-telemetry",this.od11)},"#,
+    },
+    Patch {
+        id: "responder_group_joined_trigger_dev",
+        rationale: "query dev telemetry upon group_joined",
+        rule: MatchRule::ExactOnce,
+        target: r#"this._handle_state(s),client.track_get_pos(),this.od11.triggerEvent("groupJoined",p)"#,
+        replacement: r#"this._handle_state(s),client.track_get_pos(),client.dev_get_status&&client.dev_get_status(),client.dev_get_speaker_info&&client.dev_get_speaker_info(),this.od11.triggerEvent("groupJoined",p)"#,
+    },
+    Patch {
+        id: "ws_speaker_state_preserve_wifi_sleep",
+        rationale: "retain wifi_quality and sleep_enable across speaker_state_changed",
+        rule: MatchRule::ExactOnce,
+        target: "e.revision=t.revision;e.num_friends!=t.num_friends&&!0,",
+        replacement: "e.revision=t.revision,t.wifi_quality!==undefined&&(e.wifi_quality=t.wifi_quality),t.sleep_enable!==undefined&&(e.sleep_enable=t.sleep_enable);e.num_friends!=t.num_friends&&!0,",
+    },
+    Patch {
+        id: "configurator_info_native_hw_rows",
+        rationale: "add wifi quality, auto sleep, max volume, standby, svn_rev to Configurator.Info",
+        rule: MatchRule::ExactOnce,
+        target: r##"Orthoplay.Player.Groups.Configurator.Info=function(e){this.configurator=e,this.html=$.makebuilder(function(){return $.div(".tbl.info.line-br_b",$.div("#row.row",$.div(t("player.configurator.serial_number")),this._serial=$($.div("\xa0"))),$.div("#row.row",$.div(t("player.configurator.mcu_serial_number")),this._mcu_serial=$($.div("\xa0"))),$.div("#row.row",$.div(t("player.configurator.software_version")),this._revision=$($.div("\xa0"))),$.div("#row.row",$.div(t("player.configurator.ip_address")),this._ip=$($.div("\xa0"))),this._ssid_row=$.div("#row.row",$.div(t("player.configurator.ssid")),this._ssid=$($.div("\xa0"))),$.div("#row.row.hidden",$.div(t("player.configurator.owner")),this._owner=$($.div("\xa0"))))}),this.updateView=function(t){this._serial.setText("\xa0"+t.box_serial),this._mcu_serial.setText("\xa0"+t.mcu_serial),this._revision.setText("\xa0"+t.revision),this._ip.setText("\xa0"+t.ip),t.ssid?this._ssid.setText("\xa0"+t.ssid):$(this._ssid_row).addClass("hidden"),this._owner.setText("speaker not claimed")}}"##,
+        replacement: r##"Orthoplay.Player.Groups.Configurator.Info=function(e){this.configurator=e;this._maxVol=100;var n=this;this.html=$.makebuilder(function(){var el=$.div(".tbl.info.line-br_b",$.div("#row.row",$.div(t("player.configurator.serial_number")),this._serial=$($.div("\xa0"))),$.div("#row.row",$.div(t("player.configurator.mcu_serial_number")),this._mcu_serial=$($.div("\xa0"))),$.div("#row.row",$.div(t("player.configurator.software_version")),this._revision=$($.div("\xa0"))),$.div("#row.row",$.div(t("player.configurator.ip_address")),this._ip=$($.div("\xa0"))),this._ssid_row=$.div("#row.row",$.div(t("player.configurator.ssid")),this._ssid=$($.div("\xa0"))),$.div("#row.row",$.div("wifi quality"),this._wifi=$($.div("\xa0"))),$.div("#row.row",$.div("auto sleep"),this._sleep=$($.div(".link","\xa0"))),$.div("#row.row",$.div("max volume"),this._maxvol=$($.div(".link","\xa0100"))),$.div("#row.row",$.div("power"),this._standby=$($.div(".link","\xa0standby"))),$.div("#row.row.hidden",$.div(t("player.configurator.owner")),this._owner=$($.div("\xa0"))));this._sleep.elm.onclick=function(ev){ev.stopPropagation();var sp=n.configurator.speaker;sp&&window.client&&client.speaker_set_sleep_enable(!sp.sleep_enable,sp.mac)};this._maxvol.elm.onclick=function(ev){ev.stopPropagation();var v=window.prompt("max volume (10-100):",String(n._maxVol));if(v!==null){var num=Math.max(10,Math.min(100,parseInt(v,10)||100));window.client&&client.group_set_max_volume(num)}};this._standby.elm.onclick=function(ev){ev.stopPropagation();window.client&&client.group_enter_standby()};$.subscribeEvent("maxVolume",function(v){n._maxVol=v,n._maxvol&&n._maxvol.setText("\xa0"+v)});$.subscribeEvent("dev-telemetry",function(){n.configurator.speaker&&n.updateView(n.configurator.speaker)});return el}),this.updateView=function(t){this._serial.setText("\xa0"+t.box_serial),this._mcu_serial.setText("\xa0"+t.mcu_serial),this._revision.setText("\xa0"+t.revision+(t.dev_svn_rev?" ("+t.dev_svn_rev+")":"")),this._ip.setText("\xa0"+t.ip),t.ssid?this._ssid.setText("\xa0"+t.ssid):$(this._ssid_row).addClass("hidden"),this._wifi.setText("\xa0"+(t.wifi_quality!==undefined?t.wifi_quality+"%":"-")),this._sleep.setText("\xa0"+(t.sleep_enable===!1?"off":"on")),this._maxvol.setText("\xa0"+this._maxVol),this._owner.setText("speaker not claimed")}}"##,
+    },
+    Patch {
+        id: "strip_fast_fonts_tracker",
+        rationale: "strip fast.fonts.net tracker",
+        rule: MatchRule::ExactOnce,
+        target: r#"!function(){var t=document.createElement("script");t.type="text/javascript",t.async="true",t.src=("https:"==document.location.protocol?"https:":"http:")+"//fast.fonts.net/t/trackingCode.js",(document.getElementsByTagName("head")[0]||document.getElementsByTagName("body")[0]).appendChild(t)}(),"#,
+        replacement: "",
+    },
+    Patch {
+        id: "disable_check_js_backend_poll",
+        rationale: "disable /check.js poll on static hosting",
+        rule: MatchRule::ExactOnce,
+        target: r#"checkLocation:function(){var t="/check.js";window.serverURL&&(t=window.serverURL+t),AJAX.get(t,function(t,e){if(t){var i=window.remote_ip!==e.remote_ip,s=window.speakers_list.length!==_.intersection(window.speakers_list,e.speakers);window.remote_ip=e.remote_ip,window.speakers_list=e.speakers,$.dispatchEvent("locationChange",i,s)}else $.dispatchEvent("noServerConnection")})}"#,
+        replacement: "checkLocation:function(){}",
+    },
+    Patch {
+        id: "persist_speaker_ip_localstorage",
+        rationale: "persist last speaker ip in localStorage",
+        rule: MatchRule::ExactOnce,
+        target: r#"Cookie.setValue("last_ip_"+window.remote_ip,t.ip),"#,
+        replacement: r#"Cookie.setValue("last_ip_"+window.remote_ip,t.ip),(function(ip){try{localStorage.setItem("orthoplay_last_ip",ip)}catch(_e){}})(t.ip),"#,
+    },
+    Patch {
+        id: "scan_seed_localstorage_ip",
+        rationale: "seed ODScanner w/ localStorage ip before mDNS fallback",
+        rule: MatchRule::ExactOnce,
+        target: r#"var i=Cookie.getValue("last_ip_"+window.remote_ip);i!==undefined&&e.addPotentialSpeaker(i),"#,
+        replacement: r#"var li=null;try{li=localStorage.getItem("orthoplay_last_ip")}catch(_e){}li&&e.addPotentialSpeaker(li);var i=Cookie.getValue("last_ip_"+window.remote_ip);i!==undefined&&e.addPotentialSpeaker(i),"#,
+    },
+    Patch {
+        id: "tool_menu_connect_by_ip",
+        rationale: "add connect by ip item to info menu",
+        rule: MatchRule::ExactOnce,
+        target: r#"this._gd=$.div(".row.choice.link","\xa0\xa0\xa0user guides\xa0\xa0\xa0\xa0"),this._te=$.div(".row.choice.link","\xa0\xa0\xa0teenage engineering\xa0\xa0\xa0\xa0")));return(this.wrapper=t).onclick=function(t){t.stopPropagation(),i.display(!1),i.dismissCb()},this._gd.onclick=function(t){t.stopPropagation(),i.display(!1),i.dismissCb(),window.open("https://teenageengineering.com/guides/od-11","_blank")},"#,
+        replacement: r#"this._ipbtn=$.div(".row.choice.link","\xa0\xa0\xa0connect by ip\xa0\xa0\xa0\xa0"),this._gd=$.div(".row.choice.link","\xa0\xa0\xa0user guides\xa0\xa0\xa0\xa0"),this._te=$.div(".row.choice.link","\xa0\xa0\xa0teenage engineering\xa0\xa0\xa0\xa0")));return(this.wrapper=t).onclick=function(t){t.stopPropagation(),i.display(!1),i.dismissCb()},this._ipbtn.onclick=function(t){t.stopPropagation(),i.display(!1),i.dismissCb();var cur="";try{cur=localStorage.getItem("orthoplay_last_ip")||""}catch(_e){}var ip=window.prompt("OD-11 IP or hostname (e.g. 192.168.1.50 or OD-11.local):",cur||"OD-11.local");if(ip&&(ip=ip.trim())){try{localStorage.setItem("orthoplay_last_ip",ip)}catch(_e){}orthoplay.connection_manager.disabled=!1;orthoplay.connection_manager.connect(new OD11(ip,orthoplay.connection_manager))}},this._gd.onclick=function(t){t.stopPropagation(),i.display(!1),i.dismissCb(),window.open("https://teenageengineering.com/guides/od-11","_blank")},"#,
+    },
+    // Subcontent.lastPrio stays pinned high until explicitly reset w/ {prio:10,resetprio:0}
+    Patch {
+        id: "lobby_fix_https_cookie_and_pop",
+        rationale: "drop orthoplay.com/check.js ping; make Lobby.pop stop setup, reset subcontent, reconnect",
+        rule: MatchRule::ExactOnce,
+        target: r#"this.fix_https_cookie=function(){-1===document.cookie.indexOf("orthoplay_session")&&((new Image).src="https://www.orthoplay.com/check.js")},this.show=function(){this.reconnect_if_needed(),this.fix_https_cookie(),$(this.__node__).removeClass("hidden")},this.hide=function(){$(this.__node__).addClass("hidden")},this.showScreen=function(t,e){this.currentScreen=t;for(var i=0;i<this.screens.length;i++)this.screens[i].setVisible(this.screens[i]===t,e)},this.pop=function(){this.state!==this.STATE_SETUP_FLOW&&Server.isLoggedIn(),this.showScreen(this.first)},"#,
+        replacement: r#"this.fix_https_cookie=function(){},this.show=function(){this.reconnect_if_needed(),$(this.__node__).removeClass("hidden")},this.hide=function(){$(this.__node__).addClass("hidden")},this.showScreen=function(t,e){this.currentScreen=t;for(var i=0;i<this.screens.length;i++)this.screens[i].setVisible(this.screens[i]===t,e)},this.pop=function(){this.setup&&this.setup.stopLookingForSpeaker(),this.showScreen(this.first),$.dispatchEvent("lobby-showdefaultsubcontent",null,{prio:10,resetprio:0}),this.reconnect_if_needed()},"#,
+    },
+    Patch {
+        id: "lobby_install_connect_back_link",
+        rationale: "add back link to InstallConnect",
+        rule: MatchRule::ExactOnce,
+        target: r#"this._templink=$.p(".inactive",Asset.unpack_svg_in_wrap("svg-inline","lobby_c2")," ",t("lobby.install_connect.text2")))})"#,
+        replacement: r#"this._templink=$.p(".inactive",Asset.unpack_svg_in_wrap("svg-inline","lobby_c2")," ",t("lobby.install_connect.text2")),$.br(),this._back=$.p(".link","\u2190 back"));return this._back.onclick=function(ev){ev.stopPropagation(),e.pop()},el})"#,
+    },
+    Patch {
+        id: "lobby_install_connect_bind_el",
+        rationale: "bind InstallConnect root div for back handler",
+        rule: MatchRule::ExactOnce,
+        target: r#"Orthoplay.Lobby.InstallConnect=function(e){this.lobby=e,this.lobby.setup.bindEvent("found-speaker",this,function(){e.showScreen(e.install_wifi)}),this.html=$.makebuilder(function(){return $.div(".inline",$.br(),$.br(),$.p(t("lobby.first.install")),$.br(),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c1")," ",t("lobby.install_connect.text1")),"#,
+        replacement: r#"Orthoplay.Lobby.InstallConnect=function(e){this.lobby=e,this.lobby.setup.bindEvent("found-speaker",this,function(){e.showScreen(e.install_wifi)}),this.html=$.makebuilder(function(){var el=$.div(".inline",$.br(),$.br(),$.p(t("lobby.first.install")),$.br(),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c1")," ",t("lobby.install_connect.text1")),"#,
+    },
+    Patch {
+        id: "lobby_install_wac_mac_back_link",
+        rationale: "add back link to InstallWacMac",
+        rule: MatchRule::ExactOnce,
+        target: r#"Orthoplay.Lobby.InstallWacMac=function(e){this.lobby=e,this.html=$.makebuilder(function(){return $.div(".inline",$.br(),$.br(),$.p(t("lobby.first.install")),$.br(),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c1")," ",t("lobby.install_wac_mac.text1")),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c2")," ",t("lobby.install_wac_mac.text2")))})"#,
+        replacement: r#"Orthoplay.Lobby.InstallWacMac=function(e){this.lobby=e,this.html=$.makebuilder(function(){var el=$.div(".inline",$.br(),$.br(),$.p(t("lobby.first.install")),$.br(),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c1")," ",t("lobby.install_wac_mac.text1")),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c2")," ",t("lobby.install_wac_mac.text2")),$.br(),this._back=$.p(".link","\u2190 back"));return this._back.onclick=function(ev){ev.stopPropagation(),e.pop()},el})"#,
+    },
+    Patch {
+        id: "lobby_install_wac_ios_back_link",
+        rationale: "add back link to InstallWacIos",
+        rule: MatchRule::ExactOnce,
+        target: r#"Orthoplay.Lobby.InstallWacIos=function(e){this.lobby=e,this.html=$.makebuilder(function(){return $.div(".inline",$.br(),$.br(),$.p(t("lobby.first.install")),$.br(),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c1")," ",t("lobby.install_wac_ios.text1")),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c2")," ",t("lobby.install_wac_ios.text2")),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c3")," ",t("lobby.install_wac_ios.text3")))})"#,
+        replacement: r#"Orthoplay.Lobby.InstallWacIos=function(e){this.lobby=e,this.html=$.makebuilder(function(){var el=$.div(".inline",$.br(),$.br(),$.p(t("lobby.first.install")),$.br(),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c1")," ",t("lobby.install_wac_ios.text1")),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c2")," ",t("lobby.install_wac_ios.text2")),$.p(Asset.unpack_svg_in_wrap("svg-inline","lobby_c3")," ",t("lobby.install_wac_ios.text3")),$.br(),this._back=$.p(".link","\u2190 back"));return this._back.onclick=function(ev){ev.stopPropagation(),e.pop()},el})"#,
+    },
+    Patch {
+        id: "lobby_install_wifi_back_link",
+        rationale: "add back link to InstallWifi",
+        rule: MatchRule::ExactOnce,
+        target: r#"this.messages=new Orthoplay.Lobby.Messages);$(this._check).addClass("checkmark")"#,
+        replacement: r#"this.messages=new Orthoplay.Lobby.Messages,$.br(),this._back=$.p(".link","\u2190 back"));this._back.onclick=function(ev){ev.stopPropagation(),n.pop()};$(this._check).addClass("checkmark")"#,
+    },
+    Patch {
+        id: "lobby_install_success_back_link",
+        rationale: "add back link to InstallSuccess",
+        rule: MatchRule::ExactOnce,
+        target: r#"Orthoplay.Lobby.InstallSuccess=function(e){this.lobby=e,this.html=$.makebuilder(function(){return $.div(".inline",$.br(),$.br(),$.p(t("lobby.install_success.text1")),$.p(t("lobby.install_success.text2")," ",this._ssid=$.span()),$.br())})"#,
+        replacement: r#"Orthoplay.Lobby.InstallSuccess=function(e){this.lobby=e,this.html=$.makebuilder(function(){var el=$.div(".inline",$.br(),$.br(),$.p(t("lobby.install_success.text1")),$.p(t("lobby.install_success.text2")," ",this._ssid=$.span()),$.br(),this._back=$.p(".link","\u2190 back"));return this._back.onclick=function(ev){ev.stopPropagation(),e.pop()},el})"#,
+    },
+    Patch {
+        id: "boot_url_search_params_ip",
+        rationale: "parse ?ip= via URLSearchParams and persist",
+        rule: MatchRule::ExactOnce,
+        target: "var e=window.location.search.match(/ip=(.*)&?/);e&&(orthoplay.connection_manager.disabled=!0,orthoplay.connection_manager.connect(new OD11(e[1],orthoplay.connection_manager))),",
+        replacement: r#"var e=new URLSearchParams(window.location.search).get("ip");e&&(e=e.trim(),(function(ip){try{localStorage.setItem("orthoplay_last_ip",ip)}catch(_e){}})(e),orthoplay.connection_manager.disabled=!0,orthoplay.connection_manager.connect(new OD11(e,orthoplay.connection_manager))),"#,
+    },
+];
+
+pub const CSS_PATCHES: &[Patch] = &[
+    // hidpi subpixel rounding lets 1px of #fff/#ff0 deck bleed above fixed top:0 header
+    Patch {
+        id: "css_fix_orthoheader_1px_bleed",
+        rationale: "overscan fixed .orthoheader 2px w/ #1a1a1a bg to stop 1px hidpi bleed",
+        rule: MatchRule::ExactOnce,
+        target: "div.orthoheader{position:fixed;z-index:9999;width:100%;top:0;left:0}",
+        replacement: "div.orthoheader{position:fixed;z-index:9999;width:100%;top:-2px;left:0;padding-top:2px;background-color:#1a1a1a}",
+    },
+    Patch {
+        id: "css_fix_intrinsic_max_content",
+        rationale: "replace dead width:intrinsic w/ width:max-content (fixes full-width .toolmenu)",
+        rule: MatchRule::ExactCount(4),
+        target: "width:-moz-max-content;width:intrinsic",
+        replacement: "width:max-content",
+    },
+    Patch {
+        id: "css_fix_typo_instrinsic_max_content",
+        rationale: "fix upstream width:instrinsic typo on footer sides",
+        rule: MatchRule::ExactCount(2),
+        target: "width:-moz-max-content;width:instrinsic",
+        replacement: "width:max-content",
+    },
+    Patch {
+        id: "css_drop_redundant_intrinsic_fit_content",
+        rationale: "drop dead width:intrinsic before width:fit-content",
+        rule: MatchRule::ExactCount(2),
+        target: "width:intrinsic;width:fit-content",
+        replacement: "width:fit-content",
+    },
+];
+
+// replaces dynamic per-visitor sentry/remote_ip script block so dist/index.html is deterministic
+pub const HTML_BOOT_SCRIPT: &str = r#"<script>
+  window.Raven = {
+    config: function() { return { install: function() {} }; },
+    setTagsContext: function() {},
+    setExtraContext: function() {},
+    captureMessage: function() {},
+    captureException: function() {}
+  };
+  window.boot_root          = true;
+  window.environment        = "prod";
+  window.te_id              = null;
+  window.speakers_list      = (function() {
+    var list = [];
+    try {
+      var saved = localStorage.getItem("orthoplay_last_ip");
+      if (saved) list.push(saved);
+    } catch (_e) {}
+    return list;
+  })();
+  window.speakers_revision_list = [];
+  window.authenticity_token = null;
+  window.remote_ip          = "lan";
+  window.heroku_rev         = "nyoom-patched";
+</script>"#;

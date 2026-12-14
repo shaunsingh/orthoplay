@@ -1,0 +1,553 @@
+function assert(cond, msg) {
+  if (!cond) throw new Error("ASSERTION FAILED: " + msg);
+}
+
+function makeEl(tag) {
+  var attrs = {};
+  var classes = new Set();
+  var listeners = {};
+  var children = [];
+  var el = {
+    tagName: String(tag || "DIV").toUpperCase(),
+    nodeName: String(tag || "DIV").toUpperCase(),
+    nodeType: 1,
+    style: {},
+    children: children,
+    childNodes: children,
+    className: "",
+    textContent: "",
+    innerHTML: "",
+    clientWidth: 320,
+    clientHeight: 320,
+    offsetWidth: 320,
+    offsetHeight: 320,
+    offsetLeft: 0,
+    offsetTop: 0,
+    offsetParent: null,
+    getBoundingClientRect: function () {
+      return { left: 0, top: 0, width: 320, height: 40, right: 320, bottom: 40 };
+    },
+    getBBox: function () {
+      return { x: 0, y: 0, width: 100, height: 20 };
+    },
+    setAttribute: function (k, v) {
+      attrs[k] = String(v);
+      if (k === "class") {
+        classes = new Set(String(v).split(/\s+/).filter(Boolean));
+        el.className = String(v);
+      }
+    },
+    getAttribute: function (k) {
+      if (k === "class") return Array.from(classes).join(" ");
+      return k in attrs ? attrs[k] : null;
+    },
+    removeAttribute: function (k) {
+      delete attrs[k];
+    },
+    classList: {
+      add: function () {
+        for (var i = 0; i < arguments.length; i++) classes.add(arguments[i]);
+        el.className = Array.from(classes).join(" ");
+      },
+      remove: function () {
+        for (var i = 0; i < arguments.length; i++) classes.delete(arguments[i]);
+        el.className = Array.from(classes).join(" ");
+      },
+      contains: function (c) {
+        return classes.has(c);
+      },
+      toggle: function (c) {
+        if (classes.has(c)) classes.delete(c);
+        else classes.add(c);
+        el.className = Array.from(classes).join(" ");
+      },
+    },
+    appendChild: function (c) {
+      children.push(c);
+      c.parentNode = el;
+      return c;
+    },
+    insertBefore: function (c) {
+      children.unshift(c);
+      c.parentNode = el;
+      return c;
+    },
+    removeChild: function (c) {
+      var idx = children.indexOf(c);
+      if (idx >= 0) children.splice(idx, 1);
+      return c;
+    },
+    addEventListener: function (ev, fn) {
+      (listeners[ev] = listeners[ev] || []).push(fn);
+    },
+    removeEventListener: function () {},
+    dispatchEvent: function (ev) {
+      var fns = listeners[ev.type] || [];
+      for (var i = 0; i < fns.length; i++) fns[i](ev);
+    },
+    querySelector: function () {
+      return makeEl("g");
+    },
+    querySelectorAll: function () {
+      return [];
+    },
+    getElementsByTagName: function () {
+      return [];
+    },
+    _listeners: listeners,
+    _attrs: attrs,
+  };
+  return el;
+}
+
+var store = {};
+var sentFrames = [];
+var lastWs = null;
+
+function MockWebSocket(url) {
+  this.url = url;
+  this.readyState = 1;
+  this.bufferedAmount = 0;
+  this.send = function (data) {
+    sentFrames.push(JSON.parse(data));
+  };
+  this.close = function () {
+    this.readyState = 3;
+  };
+  lastWs = this;
+}
+MockWebSocket.OPEN = 1;
+MockWebSocket.CLOSED = 3;
+
+var bodyEl = makeEl("body");
+bodyEl.parentNode = makeEl("html");
+var headEl = makeEl("head");
+var docListeners = {};
+
+globalThis.window = globalThis;
+globalThis.self = globalThis;
+globalThis.console = {
+  log: function () {},
+  warn: function () {},
+  error: function () {},
+  info: function () {},
+  debug: function () {},
+  table: function () {},
+};
+globalThis.WebSocket = MockWebSocket;
+globalThis.localStorage = {
+  getItem: function (k) { return k in store ? store[k] : null; },
+  setItem: function (k, v) { store[k] = String(v); },
+  removeItem: function (k) { delete store[k]; },
+};
+globalThis.location = {
+  protocol: "http:",
+  host: "orthoplay.nyoom.engineering",
+  hostname: "orthoplay.nyoom.engineering",
+  pathname: "/",
+  search: "",
+  hash: "",
+};
+globalThis.navigator = { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)" };
+globalThis.innerWidth = 1280;
+globalThis.innerHeight = 800;
+globalThis.scrollY = 0;
+globalThis.scrollTo = function () {};
+globalThis.setTimeout = function () { return 1; };
+globalThis.clearTimeout = function () {};
+globalThis.setInterval = function () { return 1; };
+globalThis.clearInterval = function () {};
+globalThis.Image = function () { return {}; };
+globalThis.URLSearchParams = function (qs) {
+  var map = {};
+  String(qs || "").replace(/^\?/, "").split("&").forEach(function (pair) {
+    if (!pair) return;
+    var kv = pair.split("=");
+    map[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || "");
+  });
+  this.get = function (k) { return k in map ? map[k] : null; };
+};
+globalThis.Raven = {
+  config: function () { return { install: function () {} }; },
+  setTagsContext: function () {},
+  setExtraContext: function () {},
+  captureMessage: function () {},
+  captureException: function () {},
+};
+globalThis.document = {
+  body: bodyEl,
+  head: headEl,
+  documentElement: bodyEl,
+  defaultView: {
+    getComputedStyle: function () {
+      return { getPropertyValue: function () { return "0px"; } };
+    },
+  },
+  cookie: "",
+  hidden: false,
+  createElement: makeEl,
+  createElementNS: function (_ns, tag) { return makeEl(tag); },
+  createTextNode: function (t) { return { nodeType: 3, textContent: String(t) }; },
+  getElementById: function (id) { return id === "body" ? bodyEl : null; },
+  getElementsByTagName: function (tag) {
+    if (tag === "head") return [headEl];
+    if (tag === "body") return [bodyEl];
+    return [];
+  },
+  addEventListener: function (ev, fn) {
+    (docListeners[ev] = docListeners[ev] || []).push(fn);
+  },
+  removeEventListener: function (ev, fn) {
+    if (!docListeners[ev]) return;
+    docListeners[ev] = docListeners[ev].filter(function (f) { return f !== fn; });
+  },
+  createEvent: function () {
+    return {
+      initCustomEvent: function (type, bubbles, cancelable, detail) {
+        this.type = type;
+        this.bubbles = bubbles;
+        this.cancelable = cancelable;
+        this.detail = detail;
+      },
+    };
+  },
+  dispatchEvent: function (ev) {
+    var fns = (docListeners[ev.type] || []).slice();
+    for (var i = 0; i < fns.length; i++) fns[i](ev);
+    return true;
+  },
+  querySelectorAll: function () { return []; },
+};
+// keep boot_root false so orthoplay doesn't auto-boot before tests configure stubs
+globalThis.boot_root = false;
+globalThis.environment = "prod";
+globalThis.remote_ip = "lan";
+globalThis.speakers_list = [];
+globalThis.speakers_revision_list = [];
+
+// apple jsc predefines a shell `$` global that collides w/ orthoplay's `$`
+try { delete globalThis.$; } catch (_) {}
+globalThis.$ = undefined;
+
+var bundlePath = arguments[0];
+assert(bundlePath, "pass patched application-*.js path as arg 0");
+load(bundlePath);
+
+globalThis.svgUtils = function () {
+  return {
+    svgRoot: function () { return makeEl("svg"); },
+    find: function () {
+      var e = makeEl("g");
+      return {
+        elm: e,
+        getRect: function () { return { left: 0, top: 0, width: 100, height: 20 }; },
+        getClientRect: function () { return { left: 0, top: 0, width: 100, height: 20, cy: 10 }; },
+      };
+    },
+  };
+};
+
+(function testPrevNextAirPlayAndSpotify() {
+  var actions = [];
+  globalThis.client = {
+    track_skip_to_prev: function () { actions.push("prev"); },
+    track_skip_to_next: function () { actions.push("next"); },
+    track_seek: function (t) { actions.push("seek:" + t.toFixed(3)); },
+  };
+
+  var prev = new Orthoplay.Player.Prev({});
+  var next = new Orthoplay.Player.Next({});
+  prev.html();
+  next.html();
+
+  var airplay = {
+    id: 0, name: "AirPlay",
+    supports_pause: true, supports_skip: true, supports_seek: false,
+    supports_meta: true, supports_track_position: true,
+  };
+  var spotify = {
+    id: 1, name: "Spotify",
+    supports_pause: true, supports_skip: true, supports_seek: true,
+    supports_meta: true, supports_track_position: true,
+  };
+  var linein = {
+    id: 3, name: "Line in",
+    supports_pause: false, supports_skip: false, supports_seek: false,
+    supports_meta: false, supports_track_position: false,
+  };
+
+  $.dispatchEvent("source-changed", airplay, false);
+  assert($(prev.__node__).hasClass("clickable"), "Prev clickable on AirPlay");
+  assert(!$(prev.__node__).hasClass("inactive"), "Prev active on AirPlay");
+  assert($(next.__node__).hasClass("clickable"), "Next clickable on AirPlay");
+  assert(!$(next.__node__).hasClass("inactive"), "Next active on AirPlay");
+  prev.click();
+  next.click();
+  assert(actions.join(",") === "prev,next", "AirPlay skip mismatch: " + actions);
+
+  actions = [];
+  $.dispatchEvent("source-changed", spotify, false);
+  $.dispatchEvent("switchTrack", { url: "spotify:track:123", duration_ms: 200000 });
+  prev.click();
+  next.click();
+  assert(actions.join(",") === "prev,next", "Spotify skip mismatch: " + actions);
+
+  actions = [];
+  $.dispatchEvent("switchTrack", { url: "spotify:episode:999", duration_ms: 300000 });
+  $.dispatchEvent("pos", 0.5, 0, 1);
+  assert(prev.isSeek === true && next.isSeek === true, "episode enters seek mode");
+  prev.click();
+  next.click();
+  assert(actions.join(",") === "seek:0.450,seek:0.550", "episode seek mismatch: " + actions);
+
+  actions = [];
+  $.dispatchEvent("source-changed", airplay, false);
+  assert(prev.isSeek === false && next.isSeek === false, "AirPlay exits seek mode");
+  prev.click();
+  assert(actions.join(",") === "prev", "AirPlay skips after episode");
+
+  actions = [];
+  $.dispatchEvent("source-changed", spotify, true);
+  assert($(prev.__node__).hasClass("inactive"), "restricted disables Prev");
+  prev.click();
+  assert(actions.length === 0, "restricted click ignored");
+
+  $.dispatchEvent("source-changed", linein, false);
+  assert($(prev.__node__).hasClass("inactive") && $(next.__node__).hasClass("inactive"), "Line-in disables Prev/Next");
+
+  print("PASS: testPrevNextAirPlayAndSpotify");
+})();
+
+(function testLiveSocketAndResponderFrames() {
+  sentFrames = [];
+  globalThis.orthoplay = {
+    latest_revision: "",
+    connection_manager: { markOrSweepGroupsAndSpeakers: function () {}, reconnect: function () {} },
+  };
+  var fakeOd11 = {
+    ip: "192.168.1.50",
+    mac: "001122334455",
+    services: {},
+    clients: {},
+    clients_uid: {},
+    sources: {},
+    playlist: { addTracks: function () {} },
+    bindEvent: function () {},
+    triggerEvent: function () {},
+    setIsUpgrading: function () {},
+  };
+  fakeOd11.client = new OD11.Client(fakeOd11);
+  globalThis.client = fakeOd11.client;
+  fakeOd11.sock = new OD11.Socket("ws://192.168.1.50/ws", fakeOd11);
+
+  lastWs.onmessage({ data: JSON.stringify({ update: "future_unknown_frame", foo: 1 }) });
+  // fw 1.1.0 emits malformed json comma instead of colon after "status"
+  lastWs.onmessage({ data: '{"update":"speaker_software_update","status","downloading","downloaded":50,"version":"1.2.0"}' });
+  lastWs.onmessage({ data: JSON.stringify({ update: "client_color_changed", sid: 999, color_index: 2 }) });
+
+  sentFrames = [];
+  lastWs.onmessage({
+    data: JSON.stringify({
+      response: "group_joined",
+      group_id: "00000000-0000-4000-8000-000000000001",
+      sid: 172,
+      sources: [
+        { id: 0, name: "AirPlay", supports_pause: true, supports_skip: true, supports_seek: false, supports_meta: true, supports_track_position: true, supports_jump_to_track_url: false }
+      ],
+      state: [
+        { update: "group_eq_bass_boost", enabled: true, sid: 0 },
+        { update: "group_eq_treble_boost", enabled: true, sid: 0 },
+        { update: "group_eq_mid_boost", enabled: false, sid: 0 },
+        { update: "group_volume_changed", vol: 20, sid: 0 },
+        { update: "group_input_source_changed", source: 0, direct_mode: false, sid: 0 },
+      ],
+    }),
+  });
+  var sentActions = sentFrames.map(function (f) { return f.action; });
+  assert(sentActions.indexOf("dev_get_status") >= 0, "dev_get_status not sent");
+  assert(sentActions.indexOf("dev_get_speaker_info") >= 0, "dev_get_speaker_info not sent");
+
+  lastWs.onmessage({ data: JSON.stringify({ response: "dev_speaker_info", mac: "001122334455", mode: 0, primary: true, svn_rev: "c4c794b" }) });
+  lastWs.onmessage({ data: JSON.stringify({ response: "dev_status", bass_mute: 0, treble_mute: 0, mode: 0 }) });
+  assert(fakeOd11.dev_svn_rev === "c4c794b", "dev_svn_rev recorded");
+  assert(fakeOd11.dev_primary === true, "dev_primary recorded");
+
+  print("PASS: testLiveSocketAndResponderFrames");
+})();
+
+(function testOrthoremoteGuards() {
+  var wheel = new Orthoplay.Player.Orthoremote({ speaker: null });
+  wheel.html();
+  wheel.offset = { x: 0, y: 0 };
+
+  wheel.dragStart({ pageX: 160, pageY: 160 });
+  wheel.dragMove({ pageX: 160, pageY: 160 });
+  assert(isFinite(wheel.rotation), "center click rotation finite");
+
+  wheel.volume = 30;
+  $.dispatchEvent("volumeUpdated", 20, 0);
+  assert(wheel.volume === 30 && wheel.incoming_volume === 20, "mid-drag volume defers");
+
+  wheel.dragEnd();
+  print("PASS: testOrthoremoteGuards");
+})();
+
+(function testKeyManager() {
+  var calls = [];
+  globalThis.client = {
+    group_change_volume: function (d) { calls.push("vol:" + d); },
+    speaker_set_mute_state: function (_m, v) { calls.push("mute:" + v); },
+  };
+  var fakeApp = {
+    STATE_PLAYER: 1,
+    state: 1,
+    connection_manager: { active_speaker: { mac: "001122334455", muted: false } },
+    player: {
+      play: { click: function () { calls.push("play"); } },
+      prev: { click: function () { calls.push("prev"); } },
+      next: { click: function () { calls.push("next"); } },
+      eq: {
+        clickBass: function () { calls.push("eq1"); },
+        clickMid: function () { calls.push("eq2"); },
+        clickTreble: function () { calls.push("eq3"); },
+      },
+    },
+  };
+  new KeyManager(fakeApp);
+
+  function fire(code, extra) {
+    document.onkeydown(Object.assign({
+      keyCode: code,
+      shiftKey: false,
+      target: { tagName: "BODY" },
+      preventDefault: function () {},
+    }, extra || {}));
+  }
+
+  fire(32);
+  fire(37);
+  fire(39);
+  fire(38);
+  fire(40, { shiftKey: true });
+  fire(77);
+  fire(49);
+  fire(50);
+  fire(51);
+  fire(32, { target: { tagName: "INPUT" } });
+
+  assert(
+    calls.join(",") === "play,prev,next,vol:2,vol:-1,mute:true,eq1,eq2,eq3",
+    "KeyManager mismatch: " + calls.join(",")
+  );
+  print("PASS: testKeyManager");
+})();
+
+(function testTransportGuards() {
+  var sought = false;
+  globalThis.client = {
+    track_seek: function () { sought = true; },
+    playback_start: function () {},
+    playback_stop: function () {},
+    track_skip_to_prev: function () {},
+    track_skip_to_next: function () {},
+  };
+  var tr = new Orthoplay.Player.Transport({}, "transport");
+  tr.html();
+  $.dispatchEvent("source-changed", {
+    id: 0, name: "AirPlay", supports_seek: false, supports_skip: true,
+    supports_pause: true, supports_meta: true, supports_track_position: true,
+  }, false);
+  tr.headDragStart({ preventDefault: function () {}, clientX: 50, clientY: 10 });
+  tr.headDragMove({ preventDefault: function () {}, clientX: 60, clientY: 10 });
+  tr.headDragEnd();
+  assert(!sought, "no track_seek on non-seekable source");
+  print("PASS: testTransportGuards");
+})();
+
+(function testBarCookiesSuppressed() {
+  var cookieBarFired = false;
+  $.subscribeEvent("show-cookie-bar", function (show) {
+    if (show) cookieBarFired = true;
+  });
+  var origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = function (fn) { fn(); return 1; };
+  try {
+    var bar = new Orthoplay.Lobby.BarCookies(true);
+    bar.html();
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+  assert(!cookieBarFired, "show-cookie-bar never fires");
+  print("PASS: testBarCookiesSuppressed");
+})();
+
+(function testInstallBackNavigation() {
+  var events = [];
+  var stopped = 0;
+  var reconnected = 0;
+  var subReset = null;
+  $.subscribeEvent("lobby-showdefaultsubcontent", function (_s, opts) {
+    subReset = opts;
+  });
+
+  var fakeLobby = {
+    first: { id: "first" },
+    currentScreen: null,
+    setup: {
+      bindEvent: function () {},
+      stopLookingForSpeaker: function () { stopped++; },
+    },
+    showScreen: function (scr) {
+      this.currentScreen = scr;
+      events.push(scr.id || "other");
+    },
+    reconnect_if_needed: function () { reconnected++; },
+    pop: null,
+  };
+
+  var mac = new Orthoplay.Lobby.InstallWacMac(fakeLobby);
+  var ios = new Orthoplay.Lobby.InstallWacIos(fakeLobby);
+  var conn = new Orthoplay.Lobby.InstallConnect(fakeLobby);
+  var succ = new Orthoplay.Lobby.InstallSuccess(fakeLobby);
+  mac.html(); ios.html(); conn.html(); succ.html();
+
+  var fakeRoot = {
+    STATE_LOBBY: 0,
+    STATE_PLAYER: 1,
+    state: 0,
+    router: { add: function () {} },
+    connection_manager: {
+      bindEvent: function () {},
+      isConnected: function () { return true; },
+      lobbyReconnect: function () { return true; },
+      scan: function () {},
+    },
+    showPlayer: function () { events.push("showPlayer"); },
+  };
+  globalThis.orthoplay = fakeRoot;
+  var realLobby = new Orthoplay.Lobby(fakeRoot);
+  fakeLobby.pop = realLobby.pop.bind(fakeLobby);
+
+  [mac, ios, conn, succ].forEach(function (scr) {
+    assert(scr._back && typeof scr._back.onclick === "function", "install screen missing _back");
+  });
+
+  fakeLobby.currentScreen = mac;
+  mac._back.onclick({ stopPropagation: function () {} });
+  assert(stopped === 1, "back stops setup scan");
+  assert(reconnected === 1, "back reconnects");
+  assert(fakeLobby.currentScreen === fakeLobby.first, "back returns to first");
+  assert(subReset && subReset.prio === 10 && subReset.resetprio === 0, "back resets subcontent prio");
+
+  fakeRoot.lobby = fakeLobby;
+  new KeyManager(fakeRoot);
+  fakeLobby.currentScreen = conn;
+  document.onkeydown({ keyCode: 27, target: { tagName: "BODY" }, preventDefault: function () {} });
+  assert(fakeLobby.currentScreen === fakeLobby.first, "Esc exits install screen");
+  document.onkeydown({ keyCode: 27, target: { tagName: "BODY" }, preventDefault: function () {} });
+  assert(events[events.length - 1] === "showPlayer", "Esc on Lobby.first returns to Player");
+
+  print("PASS: testInstallBackNavigation");
+})();
+
+print("\nALL PATCHED ORTHOPLAY VERIFICATION TESTS PASSED!");
