@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 pub struct BuildReport {
     pub js_file: String,
     pub css_file: String,
+    pub js_url: String,
+    pub css_url: String,
     pub js_sha256: String,
     pub css_sha256: String,
     pub html_sha256: String,
@@ -46,12 +48,14 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
     let patched_css =
         patch::apply_all(&raw_css, patches::CSS_PATCHES).map_err(|e| format!("css patch: {e}"))?;
 
-    // content-hash patched bundles so 1y browser/edge cache never serves stale code
+    // stable filenames w/ ?v=<hash> bust cache instantly while cached index.html never 404s across deploys
     let js_sha256 = fetch::sha256_hex(patched_js.output.as_bytes());
     let css_sha256 = fetch::sha256_hex(patched_css.output.as_bytes());
-    let js_file = format!("application-{js_sha256}.js");
-    let css_file = format!("application-{css_sha256}.css");
-    let patched_html = patch_html(&raw_html, &js_file, &css_file)?;
+    let js_file = "application.js".to_owned();
+    let css_file = "application.css".to_owned();
+    let js_url = format!("{js_file}?v={}", &js_sha256[..12]);
+    let css_url = format!("{css_file}?v={}", &css_sha256[..12]);
+    let patched_html = patch_html(&raw_html, &js_url, &css_url)?;
 
     let dist_assets = dist.join("assets");
     fs::create_dir_all(&dist_assets).map_err(|e| format!("mkdir dist: {e}"))?;
@@ -81,6 +85,8 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
     Ok(BuildReport {
         js_file,
         css_file,
+        js_url,
+        css_url,
         js_sha256,
         css_sha256,
         html_sha256: fetch::sha256_hex(patched_html.as_bytes()),

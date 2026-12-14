@@ -425,6 +425,13 @@ globalThis.svgUtils = function () {
       play: { click: function () { calls.push("play"); } },
       prev: { click: function () { calls.push("prev"); } },
       next: { click: function () { calls.push("next"); } },
+      source: { toggle: function () { calls.push("src"); } },
+      toolbar: { toggleFitView: function () { calls.push("fit"); } },
+      drawer: {
+        current: 1,
+        showOrCloseColors: function () { calls.push("color"); },
+        hideDrawer: function () { calls.push("hideDrawer"); },
+      },
       eq: {
         clickBass: function () { calls.push("eq1"); },
         clickMid: function () { calls.push("eq2"); },
@@ -438,6 +445,9 @@ globalThis.svgUtils = function () {
     document.onkeydown(Object.assign({
       keyCode: code,
       shiftKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
       target: { tagName: "BODY" },
       preventDefault: function () {},
     }, extra || {}));
@@ -452,10 +462,17 @@ globalThis.svgUtils = function () {
   fire(49);
   fire(50);
   fire(51);
+  fire(70);
+  fire(83);
+  fire(67);
+  fire(27);
   fire(32, { target: { tagName: "INPUT" } });
+  fire(70, { metaKey: true });
+  fire(67, { ctrlKey: true });
+  fire(49, { altKey: true });
 
   assert(
-    calls.join(",") === "play,prev,next,vol:2,vol:-1,mute:true,eq1,eq2,eq3",
+    calls.join(",") === "play,prev,next,vol:2,vol:-1,mute:true,eq1,eq2,eq3,fit,src,color,hideDrawer",
     "KeyManager mismatch: " + calls.join(",")
   );
   print("PASS: testKeyManager");
@@ -611,6 +628,22 @@ globalThis.svgUtils = function () {
   assert($(document.body).hasClass("fit-view"), "second click restores fit view");
   assert(localStorage.getItem("orthoplay_view") === "fit", "persists fit view");
 
+  // shift-click on desktop (or normal tap on mobile <= 800px) toggles speaker mute
+  var muteSent = [];
+  globalThis.client = {
+    speaker_set_mute_state: function (mac, m) { muteSent.push(mac + ":" + m); },
+  };
+  tb._view_link.onclick({ shiftKey: true, stopPropagation: function () {} });
+  assert(muteSent.join(",") === "001122334455:true", "shift-click toggles mute on desktop");
+  assert($(document.body).hasClass("fit-view"), "shift-click does not flip fit-view");
+  globalThis.innerWidth = 390;
+  try {
+    tb._view_link.onclick({ stopPropagation: function () {} });
+    assert(muteSent.length === 2, "mobile tap on top-right squares toggles mute");
+  } finally {
+    globalThis.innerWidth = 1280;
+  }
+
   // mute indicator (left square red when muted, gray when unmuted)
   activeSpeaker.muted = true;
   $.dispatchEvent("speaker-state", activeSpeaker);
@@ -705,8 +738,21 @@ globalThis.svgUtils = function () {
   lobby._subContentImages.__node__.onclick({ stopPropagation: function () {} });
   assert(shownPlayer === 1, "tapping cube image opens player");
 
-  // Lobby.First has connect by ip link
+  // Lobby.First has connect by ip link and zero dead TE-ID login/logout forms
   assert(lobby.first._connect_ip && typeof lobby.first._connect_ip.onclick === "function", "lobby has connect by ip");
+  assert(!lobby.first._login && !lobby.first._logout && !lobby.first._loginForm, "dead TE-ID login/logout stripped from Lobby.First");
+  assert(!lobby.login && !lobby.create_te_id, "dead TE-ID auth screens not mounted in Lobby");
+
+  // NoSpeakerFound preserves classic iosapp graphic over http
+  var nsfHttp = new Orthoplay.Lobby.Subcontent.NoSpeakerFound(lobby.subContent);
+  nsfHttp.html();
+  assert(nsfHttp.subimage === "iosapp", "http NoSpeakerFound preserves classic iosapp graphic");
+
+  // Server.checkOnline is a clean no-op (no orthoplay.com/online.js injection)
+  var onlineRes = null;
+  var headBefore = headEl.children.length;
+  Server.checkOnline(function (v) { onlineRes = v; });
+  assert(onlineRes === false && headEl.children.length === headBefore, "Server.checkOnline does not inject online.js");
 
   // OD11.Socket catches synchronous SecurityError (mixed-content ws:// on https://)
   var origWs = globalThis.WebSocket;
@@ -745,6 +791,75 @@ globalThis.svgUtils = function () {
   }
 
   print("PASS: testIosPwaLobbyControlsAndConnectByIp");
+})();
+
+(function testPlayerNativeMediaSessionAndTitle() {
+  var handlers = {};
+  var posState = null;
+  var msObj = {
+    playbackState: "none",
+    metadata: null,
+    setActionHandler: function (name, fn) { handlers[name] = fn; },
+    setPositionState: function (st) { posState = st; },
+  };
+  Object.defineProperty(globalThis, "navigator", {
+    value: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)", mediaSession: msObj },
+    configurable: true,
+  });
+  globalThis.MediaMetadata = function (init) { Object.assign(this, init); };
+  document.title = "orthoplay";
+
+  var rpcCalls = [];
+  globalThis.client = {
+    playback_start: function () { rpcCalls.push("play"); },
+    playback_stop: function () { rpcCalls.push("stop"); },
+    track_skip_to_prev: function () { rpcCalls.push("prev"); },
+    track_skip_to_next: function () { rpcCalls.push("next"); },
+    track_seek: function (p) { rpcCalls.push("seek:" + p.toFixed(2)); },
+  };
+  var fakeRoot = {
+    is_standalone: false,
+    is_phonegap: false,
+    showLobby: function () {},
+    connection_manager: {
+      bindEvent: function () {},
+      isConnected: function () { return true; },
+      groups: {},
+      active_speaker: null,
+      scanner: { bindEvent: function () {} },
+    },
+  };
+  globalThis.orthoplay = fakeRoot;
+  var player = new Orthoplay.Player(fakeRoot);
+  player.html();
+
+  assert(player.play && player.source && player.prev && player.next && player.color && player.eq, "Player binds all widget refs");
+  assert(!player._cloudinput && !player._upgrade_available_sheet && !player._cookierow, "dead Player cloud widgets stripped");
+  assert(typeof handlers.play === "function" && typeof handlers.nexttrack === "function" && typeof handlers.seekto === "function", "MediaSession handlers registered");
+
+  var spotify = { id: 1, name: "Spotify", supports_pause: true, supports_skip: true, supports_seek: true, supports_meta: true, supports_track_position: true };
+  $.dispatchEvent("source-changed", spotify, false);
+  var trk = new OD11.Model.Track({ title: "Come Together", artist: "The Beatles", duration_ms: 200000, url: "spotify:track:1" });
+  $.dispatchEvent("switchTrack", trk);
+  $.dispatchEvent("playing", true);
+  $.dispatchEvent("pos", 0.25, 0, 1);
+
+  assert(document.title.indexOf("The Beatles") !== -1 && document.title.indexOf("Come Together") !== -1, "document.title reflects Now Playing: " + document.title);
+  assert(msObj.playbackState === "playing", "mediaSession playbackState=playing");
+  assert(msObj.metadata && msObj.metadata.title === "Come Together" && msObj.metadata.artist === "The Beatles", "mediaSession metadata populated");
+  assert(posState && posState.duration === 200 && posState.position === 50, "mediaSession setPositionState synced");
+
+  handlers.pause();
+  handlers.play();
+  handlers.previoustrack();
+  handlers.nexttrack();
+  handlers.seekto({ seekTime: 100 });
+  assert(rpcCalls.join(",") === "stop,play,prev,next,seek:0.50", "mediaSession actions dispatch RPCs: " + rpcCalls.join(","));
+
+  $.dispatchEvent("playing", false);
+  assert(document.title === "orthoplay" && msObj.playbackState === "paused", "stopping resets title & marks paused");
+
+  print("PASS: testPlayerNativeMediaSessionAndTitle");
 })();
 
 print("\nALL PATCHED ORTHOPLAY VERIFICATION TESTS PASSED!");

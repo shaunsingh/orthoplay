@@ -6,13 +6,14 @@ orthoplay patcher for http://orthoplay.nyoom.engineering
 
 ## changes
 
-- strips sentry/raven, fast.fonts.net, check.js etc.
+- strips sentry/raven, fast.fonts.net, dead te cloud auth/bars/check.js/online.js
 - prev/next works w/ spotify, airplay etc.
 - suppresses cookie spacer & fixes 1px top header bleed
+- wires `navigator.mediaSession` (media keys / control center) & dynamic tab title
 - restores keyboard shortcuts & fixes orthoremote bugs
-- fixes connectivity/crash bugs & deprecated css (`width:intrinsic`/`instrinsic`)
+- fixes connectivity/crash bugs, web disconnect retry bar, & deprecated css (`width:intrinsic`/`instrinsic`)
 - back buttons on install screens + `Esc` navigation
-- top-right two squares: toggle fit-to-screen / full-width view (left square red when muted, right square spotify green on spotify connect)
+- top-right two squares: toggle fit/full view on desktop (`Shift`-click or mobile tap toggles mute; left red when muted, right spotify green on spotify connect)
 - iOS PWA support: safe-area insets + `manifest.webmanifest`, realtime touch volume wheel, vertical scroll off speaker section, lobby `connect by ip`
 - exposes `wifi quality`, `auto sleep`, `max volume`, `standby`, and `svn_rev` in speaker info
 - adds `connect by ip` in info menu & persists last ip in `localStorage`
@@ -24,7 +25,10 @@ orthoplay patcher for http://orthoplay.nyoom.engineering
 - `↑` / `↓` — volume ±2 (`Shift` for ±1)
 - `M` — mute toggle
 - `1` / `2` / `3` — bass / mid / treble eq
-- `Esc` — back (install → lobby → player) or close info menu
+- `F` — toggle fit / full view
+- `S` — toggle input source drawer
+- `C` — toggle colorwheel drawer
+- `Esc` — close drawer/menu or navigate back (install → lobby → player)
 
 ## development
 

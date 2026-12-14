@@ -14,7 +14,7 @@ pub fn collect_asset_refs(src: &str, out: &mut BTreeSet<String>) {
     for (start, _) in src.match_indices("/assets/") {
         let tail = &src[start..];
         let end = tail
-            .find(['"', '\'', ')', ' ', '\t', '\r', '\n'])
+            .find(['?', '#', '"', '\'', ')', ' ', '\t', '\r', '\n'])
             .unwrap_or(tail.len());
         out.insert(tail[..end].to_owned());
     }
