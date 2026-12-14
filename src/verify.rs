@@ -46,7 +46,7 @@ pub fn verify_site(
         ("cookie spacer suppressed", !js.contains(r#"dispatchEvent("show-cookie-bar",!0)"#)),
         ("lobby found_fast & click passthrough", js.contains("this.found_fast=!!t&&") && css.contains(".win div.lobby-container div.sub{pointer-events:none}")),
         ("header 1px bleed & safe-area patched", css.contains("top:-2px;left:0;padding-top:calc(env(safe-area-inset-top, 0px) + 2px);background-color:#1a1a1a")),
-        ("fit view & status squares css", css.contains("body.fit-view div.player .area-orthoremote{height:var(--deck-h)}") && css.contains(".view-icon.muted svg #rect1{fill:#e53935}") && css.contains(".view-icon.spotify svg #rect2{fill:#1db954}") && css.contains(".view-icon.sync svg #rect2{fill:#fbb03b}")),
+        ("fit view & status squares css", css.contains("body.fit-view div.player .area-orthoremote{height:var(--deck-h)}") && css.contains(".view-icon.muted svg #rect1{fill:#e53935}") && css.contains(".view-icon.spotify svg #rect2{fill:#1db954}") && css.contains(".view-icon.sync svg #rect2{fill:#ff5000}") && css.contains("div.row.sonos-row .link{color:#ff5000}")),
         ("groups pan-y vertical scroll", css.contains("div.groups{position:relative;overflow:hidden;margin:0;padding:0;background:#cccccc;clear:both;touch-action:pan-y}")),
         ("wheel touch-action none", css.contains("div.player .area-orthoremote svg #wheel{touch-action:none}")),
         ("no width:intrinsic", !css.contains("width:intrinsic")),

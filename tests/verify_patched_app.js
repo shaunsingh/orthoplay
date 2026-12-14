@@ -430,7 +430,7 @@ globalThis.svgUtils = function () {
   wheel.dragEnd();    // must flush 3 immediately
   assert(sentVol.join(",") === "2,3", "dragEnd flushes queued volume delta immediately: " + sentVol);
 
-  // tapping volume number toggles OD-11 only <-> OD-11 + all Sonos sync (volume text stays pure, #rect2 lights sync amber)
+  // tapping volume number toggles OD-11 only <-> OD-11 + all Sonos sync (+all kept on plain black text, #rect2 lights KO-II orange)
   assert(wheel._volhit && typeof wheel._volhit.onclick === "function", "volume number hit-rect mounted");
   window.orthoplay_sonos.setUrl("http://192.0.2.50:8089");
   var syncEvents = [];
@@ -438,7 +438,7 @@ globalThis.svgUtils = function () {
   wheel.volume = 30;
   wheel._volhit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.enabled === true && syncEvents[syncEvents.length - 1] === true, "tapping volume number enables sonos sync");
-  assert(wheel._voltext.elm.textContent === "30", "volume text stays pure plain number");
+  assert(wheel._voltext.elm.textContent === "30 +all", "volume text keeps +all when synced: " + wheel._voltext.elm.textContent);
   assert(fetched.length === 1 && fetched[0].url === "http://192.0.2.50:8089/sonos/sync" && fetched[0].body === "30", "enabling sync posts anchor volume to /sonos/sync");
   // rapid volume ticks while /sonos/sync is in flight must serialize & conflate to latest target
   wheel.change_volume(2);
@@ -449,6 +449,7 @@ globalThis.svgUtils = function () {
   inflight.shift()();
   wheel._volhit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.enabled === false && syncEvents[syncEvents.length - 1] === false, "second tap returns to OD-11 only");
+  assert(wheel._voltext.elm.textContent === "35", "volume text drops +all when unsynced: " + wheel._voltext.elm.textContent);
   delete globalThis.fetch;
 
   print("PASS: testOrthoremoteGuards");
@@ -912,6 +913,82 @@ globalThis.svgUtils = function () {
   assert(document.title === "orthoplay" && msObj.playbackState === "paused", "stopping resets title & marks paused");
 
   print("PASS: testPlayerNativeMediaSessionAndTitle");
+})();
+
+(function testFadeMuteAndSonosDspInfo() {
+  // 1. smooth OD-11 mute fade-out & fade-in
+  var origSetInt = globalThis.setInterval, origClrInt = globalThis.clearInterval;
+  var activeFn = null;
+  globalThis.setInterval = function (fn) { activeFn = fn; return 77; };
+  globalThis.clearInterval = function () { activeFn = null; };
+  var vols = [], mutes = [];
+  globalThis.client = {
+    group_set_volume: function (v) { vols.push(v); },
+    speaker_set_mute_state: function (m, st) { mutes.push(m + ":" + st); },
+  };
+  var sp = { mac: "aa:bb:cc", muted: false, box_serial: "S1", mcu_serial: "M1", revision: "1.1.0", ip: "192.0.2.10", ssid: "net", wifi_quality: 90, sleep_enable: false };
+  window.orthoplay_fadeMute.apply([sp], true, 32);
+  while (activeFn) activeFn();
+  assert(vols[0] < 32 && vols[vols.length - 1] === 0 && vols.length >= 5, "fade-out ramps smoothly down to 0: " + vols);
+  assert(mutes.join(",") === "aa:bb:cc:true", "hard mute fires after ramp hits 0: " + mutes);
+  assert(window.orthoplay_fadeMute.shouldSuppress(0) === true, "suppresses volumeUpdated(0) echo while soft-muted");
+
+  vols = []; mutes = [];
+  window.orthoplay_fadeMute.apply([sp], false, 0);
+  while (activeFn) activeFn();
+  assert(mutes.join(",") === "aa:bb:cc:false", "hard unmute fires at 0 before fade-in: " + mutes);
+  assert(vols[0] > 0 && vols[vols.length - 1] === 32 && vols.length >= 5, "fade-in ramps smoothly back up to 32: " + vols);
+  globalThis.setInterval = origSetInt;
+  globalThis.clearInterval = origClrInt;
+
+  // 2. Configurator.Info Sonos loudness & trueplay toggles
+  var dspCalls = [];
+  var dspState = { ok: true, loudness: { on: 3, total: 3 }, trueplay: { on: 2, total: 3 } };
+  globalThis.fetch = function (url, opts) {
+    dspCalls.push({ url: url, body: opts && opts.body });
+    if (url.indexOf("/sonos/loudness") !== -1) dspState.loudness.on = opts.body === "1" ? 3 : 0;
+    if (url.indexOf("/sonos/trueplay") !== -1) dspState.trueplay.on = opts.body === "1" ? 3 : 0;
+    var snap = JSON.parse(JSON.stringify(dspState));
+    var p = {
+      then: function (fn) {
+        var out = fn({ ok: true, json: function () { return snap; } });
+        return {
+          catch: function () { return this; },
+          then: function (fn2) { fn2(out); return this; },
+        };
+      },
+      catch: function () { return p; },
+    };
+    return p;
+  };
+  var info = new Orthoplay.Player.Groups.Configurator.Info({ speaker: sp });
+  info.html();
+  window.orthoplay_sonos.setUrl("");
+  info.updateView(sp);
+  assert($(info._sonos_loud_row).hasClass("hidden") && $(info._sonos_tp_row).hasClass("hidden"), "sonos rows hidden without bridge url");
+
+  function txtOf(w) {
+    var c = w.elm.childNodes;
+    return (c.length ? c[c.length - 1].textContent : w.elm.textContent).trim();
+  }
+  window.orthoplay_sonos.setUrl("http://192.0.2.50:8089");
+  assert(!$(info._sonos_loud_row).hasClass("hidden") && !$(info._sonos_tp_row).hasClass("hidden"), "sonos rows reveal when bridge url set");
+  assert(txtOf(info._sonos_loud) === "on", "loudness shows on: " + txtOf(info._sonos_loud));
+  assert(txtOf(info._sonos_tp) === "on (2/3)", "mixed trueplay shows on (2/3): " + txtOf(info._sonos_tp));
+
+  info._sonos_tp.elm.onclick({ stopPropagation: function () {} });
+  assert(dspCalls.some(function (c) { return c.url === "http://192.0.2.50:8089/sonos/trueplay" && c.body === "0"; }), "tapping mixed trueplay toggles all off");
+  assert(txtOf(info._sonos_tp) === "off", "trueplay updates to off");
+  info._sonos_tp.elm.onclick({ stopPropagation: function () {} });
+  assert(dspCalls.some(function (c) { return c.url === "http://192.0.2.50:8089/sonos/trueplay" && c.body === "1"; }), "second tap turns trueplay all on");
+  assert(txtOf(info._sonos_tp) === "on", "trueplay updates to on");
+
+  info._sonos_loud.elm.onclick({ stopPropagation: function () {} });
+  assert(dspCalls.some(function (c) { return c.url === "http://192.0.2.50:8089/sonos/loudness" && c.body === "0"; }), "tapping loudness toggles off");
+  assert(txtOf(info._sonos_loud) === "off", "loudness updates to off");
+  delete globalThis.fetch;
+
+  print("PASS: testFadeMuteAndSonosDspInfo");
 })();
 
 print("\nALL PATCHED ORTHOPLAY VERIFICATION TESTS PASSED!");

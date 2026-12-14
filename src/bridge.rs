@@ -21,6 +21,19 @@ pub struct Coordinator {
     pub origin: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Topology {
+    pub coordinators: Vec<Coordinator>,
+    pub players: Vec<Coordinator>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlayerDsp {
+    name: String,
+    loudness: bool,
+    trueplay: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Anchor {
     pub o0: u8,
@@ -111,17 +124,47 @@ impl Bridge {
         g.extend_from_slice(coords);
     }
 
-    fn refresh_status(&self) -> Result<Vec<Coordinator>, String> {
-        let hints: Vec<String> = self
-            .status_cache
+    fn cached_hints(&self) -> Vec<String> {
+        self.status_cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .map(|c| c.origin.clone())
-            .collect();
-        let coords = discover_coordinators(&self.status_agent, self.seed.as_deref(), &hints)?;
-        self.set_status_cache(&coords);
-        Ok(coords)
+            .collect()
+    }
+
+    fn refresh_status(&self) -> Result<Vec<Coordinator>, String> {
+        let hints = self.cached_hints();
+        let topo = discover_topology(&self.status_agent, self.seed.as_deref(), &hints)?;
+        self.set_status_cache(&topo.coordinators);
+        Ok(topo.coordinators)
+    }
+
+    fn read_dsp(&self) -> Result<Vec<PlayerDsp>, String> {
+        let hints = self.cached_hints();
+        let topo = discover_topology(&self.status_agent, self.seed.as_deref(), &hints)?;
+        self.set_status_cache(&topo.coordinators);
+        Ok(query_players_dsp(&self.status_agent, &topo.players))
+    }
+
+    fn set_loudness(&self, on: bool) -> Result<Vec<PlayerDsp>, String> {
+        let hints = self.cached_hints();
+        let topo = discover_topology(&self.status_agent, self.seed.as_deref(), &hints)?;
+        self.set_status_cache(&topo.coordinators);
+        topo.players.par_iter().for_each(|p| {
+            let _ = set_loudness(&self.status_agent, &p.origin, on);
+        });
+        Ok(query_players_dsp(&self.status_agent, &topo.players))
+    }
+
+    fn set_trueplay(&self, on: bool) -> Result<Vec<PlayerDsp>, String> {
+        let hints = self.cached_hints();
+        let topo = discover_topology(&self.status_agent, self.seed.as_deref(), &hints)?;
+        self.set_status_cache(&topo.coordinators);
+        topo.players.par_iter().for_each(|p| {
+            let _ = set_trueplay(&self.status_agent, &p.origin, on);
+        });
+        Ok(query_players_dsp(&self.status_agent, &topo.players))
     }
 
     fn cached_count(&self) -> usize {
@@ -505,6 +548,25 @@ fn handle(mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
                 br#"{"ok":false,"error":"bad mute"}"#,
             ),
         },
+        ("GET", "/sonos/dsp") => write_dsp_resp(&mut stream, bridge.read_dsp()),
+        ("POST", "/sonos/loudness") => match parse_bool(&body) {
+            Some(on) => write_dsp_resp(&mut stream, bridge.set_loudness(on)),
+            None => write_resp(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"bad loudness"}"#,
+            ),
+        },
+        ("POST", "/sonos/trueplay") => match parse_bool(&body) {
+            Some(on) => write_dsp_resp(&mut stream, bridge.set_trueplay(on)),
+            None => write_resp(
+                &mut stream,
+                "400 Bad Request",
+                "application/json",
+                br#"{"ok":false,"error":"bad trueplay"}"#,
+            ),
+        },
         _ => write_resp(
             &mut stream,
             "404 Not Found",
@@ -588,28 +650,63 @@ fn write_resp(
     stream.flush()
 }
 
+fn write_dsp_resp(stream: &mut TcpStream, res: Result<Vec<PlayerDsp>, String>) -> io::Result<()> {
+    match res {
+        Ok(players) => {
+            let total = players.len();
+            let loud_on = players.iter().filter(|p| p.loudness).count();
+            let tp_on = players.iter().filter(|p| p.trueplay).count();
+            let items: Vec<String> = players
+                .iter()
+                .map(|p| {
+                    format!(
+                        r#"{{"name":"{}","loudness":{},"trueplay":{}}}"#,
+                        json_escape(&p.name),
+                        p.loudness,
+                        p.trueplay
+                    )
+                })
+                .collect();
+            let out = format!(
+                r#"{{"ok":true,"loudness":{{"on":{loud_on},"total":{total}}},"trueplay":{{"on":{tp_on},"total":{total}}},"players":[{}]}}"#,
+                items.join(",")
+            );
+            write_resp(stream, "200 OK", "application/json", out.as_bytes())
+        }
+        Err(e) => {
+            let out = format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(&e));
+            write_resp(stream, "502 Bad Gateway", "application/json", out.as_bytes())
+        }
+    }
+}
+
 fn discover_coordinators(
     agent: &ureq::Agent,
     seed: Option<&str>,
     hints: &[String],
 ) -> Result<Vec<Coordinator>, String> {
+    discover_topology(agent, seed, hints).map(|t| t.coordinators)
+}
+
+fn discover_topology(
+    agent: &ureq::Agent,
+    seed: Option<&str>,
+    hints: &[String],
+) -> Result<Topology, String> {
     if let Some(s) = seed {
         return query_topology_origins(agent, &[normalize_origin(s)]);
     }
     // every Sonos player serves the full household topology (~8ms), avoiding 1.2s SSDP when known
     if !hints.is_empty()
-        && let Ok(coords) = query_topology_origins(agent, hints)
+        && let Ok(topo) = query_topology_origins(agent, hints)
     {
-        return Ok(coords);
+        return Ok(topo);
     }
     let origins = ssdp_discover_origins()?;
     query_topology_origins(agent, &origins)
 }
 
-fn query_topology_origins(
-    agent: &ureq::Agent,
-    origins: &[String],
-) -> Result<Vec<Coordinator>, String> {
+fn query_topology_origins(agent: &ureq::Agent, origins: &[String]) -> Result<Topology, String> {
     for origin in origins {
         if let Ok(xml) = soap_post(
             agent,
@@ -617,13 +714,80 @@ fn query_topology_origins(
             "urn:schemas-upnp-org:service:ZoneGroupTopology:1#GetZoneGroupState",
             r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetZoneGroupState xmlns:u="urn:schemas-upnp-org:service:ZoneGroupTopology:1"></u:GetZoneGroupState></s:Body></s:Envelope>"#,
         ) {
-            let coords = parse_coordinators(&xml);
-            if !coords.is_empty() {
-                return Ok(coords);
+            let topo = parse_topology(&xml);
+            if !topo.coordinators.is_empty() {
+                return Ok(topo);
             }
         }
     }
     Err("no sonos coordinators found on LAN".to_owned())
+}
+
+fn query_players_dsp(agent: &ureq::Agent, players: &[Coordinator]) -> Vec<PlayerDsp> {
+    players
+        .par_iter()
+        .map(|p| {
+            let loudness = get_loudness(agent, &p.origin).unwrap_or(false);
+            let trueplay = get_trueplay(agent, &p.origin).unwrap_or(false);
+            PlayerDsp {
+                name: p.name.clone(),
+                loudness,
+                trueplay,
+            }
+        })
+        .collect()
+}
+
+fn get_loudness(agent: &ureq::Agent, origin: &str) -> Result<bool, String> {
+    let resp = soap_post(
+        agent,
+        &format!("{origin}/MediaRenderer/RenderingControl/Control"),
+        "urn:schemas-upnp-org:service:RenderingControl:1#GetLoudness",
+        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetLoudness xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"><InstanceID>0</InstanceID><Channel>Master</Channel></u:GetLoudness></s:Body></s:Envelope>"#,
+    )?;
+    parse_xml_tag_u8(&resp, "CurrentLoudness")
+        .map(|v| v != 0)
+        .ok_or_else(|| format!("missing CurrentLoudness from {origin}"))
+}
+
+fn set_loudness(agent: &ureq::Agent, origin: &str, on: bool) -> Result<(), String> {
+    let flag = i32::from(on);
+    let body = format!(
+        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:SetLoudness xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"><InstanceID>0</InstanceID><Channel>Master</Channel><DesiredLoudness>{flag}</DesiredLoudness></u:SetLoudness></s:Body></s:Envelope>"#
+    );
+    soap_post(
+        agent,
+        &format!("{origin}/MediaRenderer/RenderingControl/Control"),
+        "urn:schemas-upnp-org:service:RenderingControl:1#SetLoudness",
+        &body,
+    )
+    .map(|_| ())
+}
+
+fn get_trueplay(agent: &ureq::Agent, origin: &str) -> Result<bool, String> {
+    let resp = soap_post(
+        agent,
+        &format!("{origin}/MediaRenderer/RenderingControl/Control"),
+        "urn:schemas-upnp-org:service:RenderingControl:1#GetRoomCalibrationStatus",
+        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:GetRoomCalibrationStatus xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"><InstanceID>0</InstanceID></u:GetRoomCalibrationStatus></s:Body></s:Envelope>"#,
+    )?;
+    parse_xml_tag_u8(&resp, "RoomCalibrationEnabled")
+        .map(|v| v != 0)
+        .ok_or_else(|| format!("missing RoomCalibrationEnabled from {origin}"))
+}
+
+fn set_trueplay(agent: &ureq::Agent, origin: &str, on: bool) -> Result<(), String> {
+    let flag = i32::from(on);
+    let body = format!(
+        r#"<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:SetRoomCalibrationStatus xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"><InstanceID>0</InstanceID><RoomCalibrationEnabled>{flag}</RoomCalibrationEnabled></u:SetRoomCalibrationStatus></s:Body></s:Envelope>"#
+    );
+    soap_post(
+        agent,
+        &format!("{origin}/MediaRenderer/RenderingControl/Control"),
+        "urn:schemas-upnp-org:service:RenderingControl:1#SetRoomCalibrationStatus",
+        &body,
+    )
+    .map(|_| ())
 }
 
 fn ssdp_discover_origins() -> Result<Vec<String>, String> {
@@ -736,6 +900,10 @@ fn parse_xml_tag_u8(xml: &str, tag: &str) -> Option<u8> {
 }
 
 pub fn parse_coordinators(raw_xml: &str) -> Vec<Coordinator> {
+    parse_topology(raw_xml).coordinators
+}
+
+pub fn parse_topology(raw_xml: &str) -> Topology {
     let xml = unescape_xml(raw_xml);
     let mut coord_uuids = Vec::new();
     let mut scan = xml.as_str();
@@ -773,10 +941,18 @@ pub fn parse_coordinators(raw_xml: &str) -> Vec<Coordinator> {
         mscan = &rest[end + 1..];
     }
 
-    coord_uuids
+    let mut players: Vec<Coordinator> = members.values().cloned().collect();
+    players.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.origin.cmp(&b.origin)));
+
+    let coordinators = coord_uuids
         .into_iter()
         .filter_map(|u| members.remove(&u))
-        .collect()
+        .collect();
+
+    Topology {
+        coordinators,
+        players,
+    }
 }
 
 fn unescape_xml(s: &str) -> String {
@@ -856,10 +1032,14 @@ pub fn parse_vol_cmd(body: &str) -> Option<VolCmd> {
 }
 
 pub fn parse_mute(body: &str) -> Option<bool> {
+    parse_bool(body)
+}
+
+pub fn parse_bool(body: &str) -> Option<bool> {
     let s = body.trim().to_ascii_lowercase();
     match s.as_str() {
-        "1" | "true" => Some(true),
-        "0" | "false" => Some(false),
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
         _ if s.contains("true") => Some(true),
         _ if s.contains("false") => Some(false),
         _ => None,
@@ -918,13 +1098,19 @@ mod tests {
             &lt;ZoneGroupMember UUID="RINCON_B" Location="http://192.0.2.2:1400/xml/device_description.xml" ZoneName="Surround"/&gt;
             &lt;ZoneGroupMember UUID="RINCON_C" Location="http://192.0.2.3:1400/xml/device_description.xml" ZoneName="Play"/&gt;
             &lt;/ZoneGroup&gt;&lt;/ZoneGroups&gt;"#;
+        let grouped_topo = parse_topology(grouped);
         assert_eq!(
-            parse_coordinators(grouped),
+            grouped_topo.coordinators,
             vec![Coordinator {
                 name: "Entryway".to_owned(),
                 origin: "http://192.0.2.1:1400".to_owned()
             }]
         );
+        // per-player DSP targets all 3 visible rooms even when grouped under 1 coordinator
+        assert_eq!(grouped_topo.players.len(), 3);
+        assert_eq!(grouped_topo.players[0].name, "Entryway");
+        assert_eq!(grouped_topo.players[1].name, "Play");
+        assert_eq!(grouped_topo.players[2].name, "Surround");
 
         let multi = r#"&lt;ZoneGroups&gt;
             &lt;ZoneGroup Coordinator="RINCON_A" ID="1"&gt;
@@ -964,6 +1150,8 @@ mod tests {
         assert_eq!(parse_vol("24"), Some(24));
         assert_eq!(parse_mute("1"), Some(true));
         assert_eq!(parse_mute("0"), Some(false));
+        assert_eq!(parse_bool("on"), Some(true));
+        assert_eq!(parse_bool("off"), Some(false));
         assert_eq!(parse_mute(r#"{"muted":true}"#), Some(true));
         assert_eq!(parse_mute("wat"), None);
     }
