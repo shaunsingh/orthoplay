@@ -658,6 +658,24 @@ globalThis.svgUtils = function () {
   var lobby = new Orthoplay.Lobby(fakeRoot);
   lobby.html();
 
+  // 600ms scanning timer must not clobber SpeakerFound after a 550ms scan ends
+  var origTo = globalThis.setTimeout;
+  var scanTimers = [];
+  var shownSubs = [];
+  $.subscribeEvent("lobby-showsubcontent", function (cls) { shownSubs.push(cls); });
+  globalThis.setTimeout = function (fn, ms) { scanTimers.push({ fn: fn, ms: ms }); return scanTimers.length; };
+  try {
+    connected = false;
+    (cmEv["speakerDiscoveryStart"] || []).forEach(function (fn) { fn(); });
+    lobby.initial_time = Date.now() - 550;
+    connected = true;
+    (cmEv["speakerDiscoveryEnd"] || []).forEach(function (fn) { fn({ ip: "192.0.2.10" }); });
+    scanTimers.filter(function (t) { return t.ms === 600; }).forEach(function (t) { t.fn(); });
+    assert(shownSubs.indexOf(Orthoplay.Lobby.Subcontent.Scanning) === -1, "600ms scanning timer must not clobber after scan ends");
+  } finally {
+    globalThis.setTimeout = origTo;
+  }
+
   // fast scan failure (<500ms) must NOT trigger found_fast / fake SpeakerFound
   var defaultSubs = [];
   $.subscribeEvent("lobby-showdefaultsubcontent", function (cls) { defaultSubs.push(cls); });
