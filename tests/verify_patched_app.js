@@ -639,14 +639,16 @@ globalThis.svgUtils = function () {
 
 (function testIosPwaLobbyControlsAndConnectByIp() {
   var shownPlayer = 0;
+  var cmEv = {};
+  var connected = true;
   var fakeRoot = {
     STATE_LOBBY: 0,
     STATE_PLAYER: 1,
     state: 0,
     router: { add: function () {} },
     connection_manager: {
-      bindEvent: function () {},
-      isConnected: function () { return true; },
+      bindEvent: function (ev, ctx, fn) { (cmEv[ev] = cmEv[ev] || []).push(fn.bind(ctx)); },
+      isConnected: function () { return connected; },
       lobbyReconnect: function () { return true; },
       scan: function () {},
     },
@@ -656,6 +658,30 @@ globalThis.svgUtils = function () {
   var lobby = new Orthoplay.Lobby(fakeRoot);
   lobby.html();
 
+  // fast scan failure (<500ms) must NOT trigger found_fast / fake SpeakerFound
+  var defaultSubs = [];
+  $.subscribeEvent("lobby-showdefaultsubcontent", function (cls) { defaultSubs.push(cls); });
+  lobby.initial_time = Date.now();
+  (cmEv["speakerDiscoveryEnd"] || []).forEach(function (fn) { fn(false); });
+  assert(lobby.found_fast === false, "fast scan failure must not set found_fast");
+  assert(defaultSubs.indexOf(Orthoplay.Lobby.Subcontent.SpeakerFound) === -1, "fast failure must not show fake SpeakerFound");
+
+  // speakerConnected in Lobby updates SpeakerFound name and reveals clickable speaker (even if already .current)
+  connected = true;
+  $(lobby.subContent.speaker_found.__node__).addClass("current");
+  (cmEv["speakerConnected"] || []).forEach(function (fn) {
+    fn({ groupName: function () { return "living room"; } });
+  });
+  var nameKids = lobby.subContent.speaker_found._name.children;
+  assert(nameKids[nameKids.length - 1].textContent === "living room", "SpeakerFound displays active group name");
+  assert(defaultSubs[defaultSubs.length - 1] === Orthoplay.Lobby.Subcontent.SpeakerFound, "speakerConnected reveals SpeakerFound in lobby");
+
+  // speakerDisconnected while SpeakerFound is .current switches to NoSpeakerFound
+  connected = false;
+  (cmEv["speakerDisconnected"] || []).forEach(function (fn) { fn(); });
+  assert(defaultSubs[defaultSubs.length - 1] === Orthoplay.Lobby.Subcontent.NoSpeakerFound, "speakerDisconnected hides SpeakerFound");
+  connected = true;
+
   // tapping OD-11 cube image in lobby enters player when connected
   assert(lobby._subContentImages && typeof lobby._subContentImages.__node__.onclick === "function", "lobby cube image clickable");
   lobby._subContentImages.__node__.onclick({ stopPropagation: function () {} });
@@ -663,6 +689,28 @@ globalThis.svgUtils = function () {
 
   // Lobby.First has connect by ip link
   assert(lobby.first._connect_ip && typeof lobby.first._connect_ip.onclick === "function", "lobby has connect by ip");
+
+  // OD11.Socket catches synchronous SecurityError (mixed-content ws:// on https://)
+  var origWs = globalThis.WebSocket;
+  globalThis.WebSocket = function () { throw new Error("SecurityError"); };
+  try {
+    var sock = new OD11.Socket("ws://192.0.2.10/ws", { mac: "aa", triggerEvent: function () {} });
+    assert(sock._sock.readyState === 3, "caught ws SecurityError degrades to closed socket");
+  } finally {
+    globalThis.WebSocket = origWs;
+  }
+
+  // NoSpeakerFound shows open over http link when loaded on https://
+  globalThis.location.protocol = "https:";
+  try {
+    var nsf = new Orthoplay.Lobby.Subcontent.NoSpeakerFound(lobby.subContent);
+    var nsfNode = nsf.html();
+    assert(nsf.subimage === null, "https NoSpeakerFound suppresses dead iosapp graphic");
+    var linkEl = nsfNode.children[1] && nsfNode.children[1].children[0];
+    assert(linkEl && linkEl.getAttribute("href") === "http://orthoplay.nyoom.engineering/", "https NoSpeakerFound includes http link");
+  } finally {
+    globalThis.location.protocol = "http:";
+  }
 
   // _onTransitionEnd triggers fallback timer if transitionend never fires
   var origSetTimeout = globalThis.setTimeout;

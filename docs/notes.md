@@ -2,10 +2,13 @@
 
 ## deploy (`orthoplay.nyoom.engineering`)
 
-1. push to `main` — `.github/workflows/ci.yml` fetches upstream assets, runs `clippy`, `cargo test`, `diff`, `verify`, and force-pushes `dist/` (w/ `CNAME`, `.nojekyll`, `_headers`) to `gh-pages`
-2. enable github pages on `gh-pages` (leave *enforce https* off) or point cloudflare pages at `gh-pages`
-3. in cloudflare dns for `nyoom.engineering`, point `CNAME` `orthoplay` -> `<owner>.github.io`
-4. add a cloudflare configuration rule disabling *always use https* for `orthoplay.nyoom.engineering` so browsers connect over `http://` -> `ws://<speaker-ip>/ws` without mixed-content blocking
+1. push to `main` — `.github/workflows/ci.yml` fetches upstream assets, runs `clippy`, `cargo test`, `diff`, `verify`, and force-pushes `dist/` (w/ `CNAME`, `.nojekyll`, `manifest.webmanifest`) to `gh-pages`
+2. enable github pages on `gh-pages` (leave *enforce https* off)
+3. in cloudflare dns for `nyoom.engineering`, point `CNAME` `orthoplay` -> `<owner>.github.io` (`proxied: true`)
+4. set zone *always use https* off and configure 3 page rules (highest prio first):
+   - prio 3: `https://orthoplay.nyoom.engineering/*` -> `302` forwarding url to `http://orthoplay.nyoom.engineering/$1` (matches `www.orthoplay.com`; prevents safari/ios automatic https upgrade from trapping browsers on mixed-content `https://`)
+   - prio 2: `http://orthoplay.nyoom.engineering/*` -> `cache_everything`, `edge_cache_ttl: 2592000`, `browser_cache_ttl: 300`, `rocket_loader: off`, `automatic_https_rewrites: off`
+   - prio 1: `http://*.nyoom.engineering/*` -> `always_use_https` (keeps other subdomains on https)
 
 ## od-11 hardware / firmware re notes
 
