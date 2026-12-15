@@ -399,7 +399,6 @@ await (async function testOrthoremoteGuards() {
   };
   var wheel = new Orthoplay.Player.Orthoremote({ speaker: null });
   wheel.html();
-  wheel.offset = { x: 0, y: 0 };
 
   // external volume update while idle updates volume and rotates dot
   wheel.volume = 30;
@@ -440,8 +439,14 @@ await (async function testOrthoremoteGuards() {
   wheel.dragStart({ clientX: 280, clientY: 160 });
   wheel.change_by(2); // leading send
   wheel.change_by(3); // queued
+  $.dispatchEvent("volumeUpdated", 20, 0);
   wheel.dragEnd();    // must flush 3 immediately
   assert(sentVol.join(",") === "2,3", "dragEnd flushes queued volume delta immediately: " + sentVol);
+
+  const releaseAngle = wheel.rotation;
+  wheel.step(2);
+  assert(wheel.volume === 32 && wheel.rotation === releaseAngle + 6, "keyboard steps rotate the wheel immediately");
+  assert(wheel.incoming_volume === null, "an older drag reply cannot overwrite the key step");
 
   // tapping volume number toggles OD-11 only <-> OD-11 + all Sonos sync (+all kept on plain black text, #rect2 lights KO-II orange)
   assert(wheel._volhit && typeof wheel._volhit.onclick === "function", "volume number hit-rect mounted");

@@ -72,12 +72,12 @@ function Orthoremote(player) {
   // Send the leading delta immediately, sum the rest per frame, and flush on release.
   let pending = 0,
     flushTimer = null;
-  function flush() {
+  function flush(final = false) {
     flushTimer = null;
     if (!pending) return;
     client.group_change_volume(pending);
     pending = 0;
-    flushTimer = setTimeout(flush, 16);
+    if (!final) flushTimer = setTimeout(flush, 16);
   }
   this.change_by = (delta) => {
     pending += delta;
@@ -88,20 +88,26 @@ function Orthoremote(player) {
     dragFrom = null,
     remainder = 0,
     settle = null;
-  const change = (delta) => {
-    const before = this.volume;
-    this.volume = clampVolume(before + delta);
-    if (before === this.volume) return;
-    this.change_by(this.volume - before);
+  const setLevel = (level) => {
+    const delta = level - this.volume;
+    if (!delta) return 0;
+    this.volume = level;
+    if (!dragging) {
+      this.rotation = (this.rotation + 3 * delta) % 360;
+      this.updateView();
+    }
+    return delta;
+  };
+  this.change_volume = (delta) => {
+    const applied = setLevel(clampVolume(this.volume + delta));
+    if (!applied) return;
+    this.change_by(applied);
     sonos.setVolume(this.volume, dragFrom);
     dragFrom = null;
   };
-  this.change_volume = (delta) => {
-    change(delta);
-    this.updateView();
-  };
   this.step = (delta) => {
     orthoplay_fadeMute.cancelForUserVol();
+    this.incoming_volume = null;
     dragFrom = this.volume;
     this.change_volume(delta);
   };
@@ -140,7 +146,7 @@ function Orthoremote(player) {
     remainder += degrees / 3;
     const delta = Math.trunc(remainder);
     remainder -= delta;
-    if (delta) change(delta);
+    if (delta) this.change_volume(delta);
     if (!frame)
       frame = requestAnimationFrame(() => {
         frame = null;
@@ -152,17 +158,14 @@ function Orthoremote(player) {
     dragFrom = null;
     this.wrapper.applyClass("interacting", false);
     clearTimeout(flushTimer);
-    flushTimer = null;
-    if (pending) client.group_change_volume(pending);
-    pending = 0;
+    flush(true);
     this.updateView();
     settle = setTimeout(() => {
       window.volume_hud?.showVolume(false, false);
       settle = null;
       if (this.incoming_volume != null) {
-        this.volume = this.incoming_volume;
+        setLevel(this.incoming_volume);
         this.incoming_volume = null;
-        this.updateView();
       }
     }, 200);
   };
@@ -183,11 +186,7 @@ function Orthoremote(player) {
   $.subscribeEvent("volumeUpdated", (volume, sid) => {
     if (orthoplay_fadeMute.shouldSuppress(volume)) return;
     if (dragging || settle != null) this.incoming_volume = volume;
-    else {
-      this.rotation = (this.rotation + 3 * (volume - this.volume)) % 360;
-      this.volume = volume;
-      this.updateView();
-    }
+    else setLevel(volume);
     const remote = player.speaker?.clients[sid];
     if (!remote || sid === player.speaker.sid) return;
     const color = window.fill_colors[remote.color_index];
