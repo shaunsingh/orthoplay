@@ -1,3 +1,4 @@
+mod volume;
 use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read, Write};
@@ -48,6 +49,7 @@ struct PlayerDsp {
     trueplay: bool,
 }
 
+#[derive(Clone, Copy)]
 enum DspOp {
     Loudness(bool),
     Trueplay(bool),
@@ -71,7 +73,7 @@ struct CmdReq {
     reply: mpsc::SyncSender<Result<CmdResult, String>>,
 }
 
-// single-flight conflating mailbox: /volume returns <1ms, button cmds wait ~20ms for verified completion
+// Conflate slider ticks without blocking the HTTP thread on speaker I/O.
 #[derive(Default)]
 struct Mailbox {
     cmd: Option<CmdReq>,
@@ -79,24 +81,16 @@ struct Mailbox {
     mute: Option<bool>,
 }
 
-struct WorkerState {
-    agent: ureq::Agent,
-    seed: Option<String>,
-    topo: Topology,
-    topo_updated: Option<Instant>,
-    last_rediscover: Option<Instant>,
-    last_vol_at: Option<Instant>,
-    last_od_vol: Option<u8>,
-    locked: bool,
-    anchors: HashMap<String, Anchor>,
-    saved_split: HashMap<String, Anchor>,
-    last_sent: HashMap<String, u8>,
+struct CachedTopology {
+    value: Arc<Topology>,
+    updated: Instant,
 }
 
 struct Bridge {
     mbox: Mutex<Mailbox>,
     wake: Condvar,
-    status_cache: Mutex<Vec<Coordinator>>,
+    topology: Mutex<Option<CachedTopology>>,
+    scan: Mutex<()>,
     seed: Option<String>,
     agent: ureq::Agent,
 }
@@ -106,21 +100,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Bridge {
-    fn new(seed: Option<String>) -> Arc<Self> {
+    fn new(seed: Option<String>) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(2)))
             .build()
             .new_agent();
-        let bridge = Arc::new(Self {
+        Self {
             mbox: Mutex::new(Mailbox::default()),
             wake: Condvar::new(),
-            status_cache: Mutex::new(Vec::new()),
-            seed: seed.clone(),
-            agent: agent.clone(),
-        });
-        let wb = Arc::clone(&bridge);
-        thread::spawn(move || run_worker(&wb, agent, seed));
-        bridge
+            topology: Mutex::new(None),
+            scan: Mutex::new(()),
+            seed,
+            agent,
+        }
     }
 
     fn run_cmd(&self, cmd: SyncCmd) -> Result<CmdResult, String> {
@@ -149,72 +141,99 @@ impl Bridge {
         self.wake.notify_one();
     }
 
-    fn set_status_cache(&self, coords: &[Coordinator]) {
-        let mut g = lock(&self.status_cache);
-        g.clear();
-        g.extend_from_slice(coords);
-    }
-
     fn cached_count(&self) -> usize {
-        lock(&self.status_cache).len()
+        lock(&self.topology)
+            .as_ref()
+            .map_or(0, |cache| cache.value.coordinators.len())
     }
 
-    fn discover(&self) -> Result<Topology, String> {
-        let hints: Vec<String> = lock(&self.status_cache)
-            .iter()
-            .map(|c| c.origin.clone())
-            .collect();
-        let topo = discover_topology(&self.agent, self.seed.as_deref(), &hints)?;
-        self.set_status_cache(&topo.coordinators);
-        Ok(topo)
+    fn discover(&self) -> Result<Arc<Topology>, String> {
+        // Serialize scans, but never hold the cache lock during network I/O.
+        let start = Instant::now();
+        let _scan = lock(&self.scan);
+        let mut hints = Vec::new();
+        if let Some(cache) = lock(&self.topology).as_ref() {
+            if cache.updated >= start {
+                return Ok(Arc::clone(&cache.value));
+            }
+            hints = cache
+                .value
+                .players
+                .iter()
+                .map(|p| p.origin.clone())
+                .collect();
+        }
+        let value = Arc::new(discover_topology(
+            &self.agent,
+            self.seed.as_deref(),
+            &hints,
+        )?);
+        *lock(&self.topology) = Some(CachedTopology {
+            value: Arc::clone(&value),
+            updated: Instant::now(),
+        });
+        Ok(value)
+    }
+
+    fn topology(&self, max_age: Duration) -> Result<Arc<Topology>, String> {
+        if let Some(cache) = lock(&self.topology).as_ref()
+            && cache.updated.elapsed() < max_age
+        {
+            return Ok(Arc::clone(&cache.value));
+        }
+        self.discover()
+    }
+    fn fanout(&self, mut send: impl FnMut(&Topology) -> Result<(), String>) -> Result<(), String> {
+        let topo = self.topology(CACHE_TTL)?;
+        send(&topo).or_else(|_| {
+            let fresh = self.topology(REDISCOVER_COOLDOWN).unwrap_or(topo);
+            send(&fresh)
+        })
+    }
+
+    fn mute(&self, muted: bool) -> Result<(), String> {
+        self.fanout(|topo| {
+            topo.coordinators
+                .par_iter()
+                .map(|c| set_group_mute(&self.agent, &c.origin, muted))
+                .reduce(|| Ok(()), Result::and)
+        })
     }
 
     fn dsp(&self, op: Option<DspOp>) -> Result<Vec<PlayerDsp>, String> {
         let topo = self.discover()?;
-        if let Some(op) = op {
-            topo.players.par_iter().for_each(|p| match op {
-                DspOp::Loudness(on) => {
-                    let _ = set_loudness(&self.agent, &p.origin, on);
-                }
-                DspOp::Trueplay(on) => {
-                    let _ = set_trueplay(&self.agent, &p.origin, on);
-                }
-            });
-        }
-        Ok(topo
+        let players: Vec<_> = topo
             .players
             .par_iter()
-            .map(|p| PlayerDsp {
-                name: p.name.clone(),
-                loudness: get_loudness(&self.agent, &p.origin).unwrap_or(false),
-                trueplay: get_trueplay(&self.agent, &p.origin).unwrap_or(false),
+            .filter_map(|p| {
+                match op {
+                    Some(DspOp::Loudness(on)) => {
+                        let _ = set_loudness(&self.agent, &p.origin, on);
+                    }
+                    Some(DspOp::Trueplay(on)) => {
+                        let _ = set_trueplay(&self.agent, &p.origin, on);
+                    }
+                    None => {}
+                }
+                let loudness = get_loudness(&self.agent, &p.origin);
+                let trueplay = get_trueplay(&self.agent, &p.origin);
+                // Some models only implement one of the controls.
+                (loudness.is_ok() || trueplay.is_ok()).then(|| PlayerDsp {
+                    name: p.name.clone(),
+                    loudness: loudness.unwrap_or(false),
+                    trueplay: trueplay.unwrap_or(false),
+                })
             })
-            .collect())
+            .collect();
+        if players.is_empty() {
+            return Err("no sonos player reported DSP state".to_owned());
+        }
+        Ok(players)
     }
 }
 
-fn run_worker(bridge: &Bridge, agent: ureq::Agent, seed: Option<String>) {
-    let mut ws = WorkerState {
-        agent,
-        seed,
-        topo: Topology {
-            coordinators: Vec::new(),
-            players: Vec::new(),
-        },
-        topo_updated: None,
-        last_rediscover: None,
-        last_vol_at: None,
-        last_od_vol: None,
-        locked: false,
-        anchors: HashMap::new(),
-        saved_split: HashMap::new(),
-        last_sent: HashMap::new(),
-    };
-
-    if let Ok(topo) = ws.ensure_topo(true) {
-        bridge.set_status_cache(&topo.coordinators);
-    }
-
+fn run_worker(bridge: &Bridge) {
+    let mut mixer = volume::Mixer::default();
     loop {
         let work = {
             let mut m = lock(&bridge.mbox);
@@ -228,265 +247,20 @@ fn run_worker(bridge: &Bridge, agent: ureq::Agent, seed: Option<String>) {
         };
 
         if let Some(req) = work.cmd {
-            let res = ws.exec_cmd(req.cmd, bridge);
+            let res = mixer.command(bridge, req.cmd);
             let _ = req.reply.send(res);
         }
-        if let Some(muted) = work.mute {
-            ws.apply_mute(muted, bridge);
-        }
-        if let Some((v, prev_od)) = work.vol {
-            ws.apply_abs_vol(v, prev_od, bridge);
-        }
-    }
-}
-
-impl WorkerState {
-    fn ensure_topo(&mut self, force: bool) -> Result<Topology, String> {
-        let fresh_enough = if force {
-            self.last_rediscover
-                .is_some_and(|t| t.elapsed() < REDISCOVER_COOLDOWN)
-        } else {
-            self.topo_updated.is_some_and(|t| t.elapsed() < CACHE_TTL)
-        };
-        if !self.topo.players.is_empty() && fresh_enough {
-            return Ok(self.topo.clone());
-        }
-        self.refresh_topo()
-    }
-
-    fn refresh_topo(&mut self) -> Result<Topology, String> {
-        self.last_rediscover = Some(Instant::now());
-        let hints: Vec<String> = self.topo.players.iter().map(|c| c.origin.clone()).collect();
-        let topo = discover_topology(&self.agent, self.seed.as_deref(), &hints)?;
-        self.topo.clone_from(&topo);
-        self.topo_updated = Some(Instant::now());
-        Ok(topo)
-    }
-
-    fn read_live_volumes(&self, players: &[Coordinator], fallback: u8) -> Vec<(String, u8)> {
-        players
-            .par_iter()
-            .map(|p| {
-                let v = get_player_volume(&self.agent, &p.origin).unwrap_or(fallback);
-                (p.origin.clone(), v)
-            })
-            .collect()
-    }
-
-    fn store_split(&mut self, o0: u8, live: &[(String, u8)], save_split: bool) {
-        self.anchors.clear();
-        self.last_sent.clear();
-        for (origin, s0) in live {
-            // if a player starts at 0, lock 1:1 from 0 so turning up wakes it immediately
-            let anchor = if *s0 == 0 {
-                Anchor { o0: 0, s0: 0 }
-            } else {
-                Anchor { o0, s0: *s0 }
-            };
-            self.anchors.insert(origin.clone(), anchor);
-            self.last_sent.insert(origin.clone(), *s0);
-        }
-        if save_split {
-            self.saved_split.clone_from(&self.anchors);
-        }
-    }
-
-    fn exec_cmd(&mut self, cmd: SyncCmd, bridge: &Bridge) -> Result<CmdResult, String> {
-        let topo = self.refresh_topo()?;
-        bridge.set_status_cache(&topo.coordinators);
-        let players_out = match cmd {
-            SyncCmd::Anchor(o0) => {
-                let live = self.read_live_volumes(&topo.players, o0);
-                let ext = externally_changed(&live, &self.last_sent);
-                let split = has_split(&live, o0);
-                if self.locked && !ext && !self.saved_split.is_empty() {
-                    // client reconnected while bridge still locked: preserve lock & remembered split
-                    eprintln!("[orthoplay] sync o0={o0} (kept locked, live={})", fmt_vols(&topo.players, &live));
-                } else {
-                    self.locked = false;
-                    let save = self.saved_split.is_empty() || split;
-                    self.store_split(o0, &live, save);
-                    eprintln!("[orthoplay] sync o0={o0} save={save} ({})", fmt_vols(&topo.players, &live));
-                }
-                self.last_od_vol = Some(o0);
-                self.last_vol_at = Some(Instant::now());
-                live_named(&topo.players, &live)
-            }
-            SyncCmd::Lock(v) => {
-                let live = self.read_live_volumes(&topo.players, v);
-                if !self.locked && should_capture_split(self.saved_split.is_empty(), v, &live, &self.last_sent) {
-                    self.store_split(v, &live, true);
-                }
-                self.locked = true;
-                let applied = self.send_with_retry(&topo, v, bridge);
-                self.last_od_vol = Some(v);
-                self.last_vol_at = Some(Instant::now());
-                eprintln!(
-                    "[orthoplay] lock v={v} ({} -> {})",
-                    fmt_vols(&topo.players, &live),
-                    fmt_named(&applied)
-                );
-                applied
-            }
-            SyncCmd::Unlock(v) => {
-                let live = self.read_live_volumes(&topo.players, v);
-                self.locked = false;
-                if !self.saved_split.is_empty() {
-                    self.anchors.clone_from(&self.saved_split);
-                }
-                let applied = self.send_with_retry(&topo, v, bridge);
-                self.last_od_vol = Some(v);
-                self.last_vol_at = Some(Instant::now());
-                eprintln!(
-                    "[orthoplay] unlock v={v} ({} -> {})",
-                    fmt_vols(&topo.players, &live),
-                    fmt_named(&applied)
-                );
-                applied
-            }
-        };
-        Ok(CmdResult {
-            locked: self.locked,
-            groups: topo.coordinators.len(),
-            players: players_out,
-        })
-    }
-
-    fn send_with_retry(&mut self, topo: &Topology, v: u8, bridge: &Bridge) -> Vec<(String, u8)> {
-        let ok = self.send_players(&topo.players, v, true);
-        let active_topo = if ok {
-            topo.clone()
-        } else if let Ok(fresh) = self.refresh_topo() {
-            bridge.set_status_cache(&fresh.coordinators);
-            let _ = self.send_players(&fresh.players, v, true);
-            fresh
-        } else {
-            topo.clone()
-        };
-        // refresh Sonos group volume snapshots so grouped AirPlay sliders reflect per-player changes immediately
-        if active_topo.players.len() > active_topo.coordinators.len() {
-            active_topo.coordinators.par_iter().for_each(|c| {
-                let _ = snapshot_group_volume(&self.agent, &c.origin);
-            });
-        }
-        active_topo
-            .players
-            .iter()
-            .map(|p| {
-                let t = self
-                    .last_sent
-                    .get(&p.origin)
-                    .copied()
-                    .unwrap_or_else(|| player_target(self.anchors.get(&p.origin).copied(), self.locked, v));
-                (p.name.clone(), t)
-            })
-            .collect()
-    }
-
-    fn send_players(&mut self, players: &[Coordinator], v: u8, force: bool) -> bool {
-        if !self.locked && players.iter().any(|p| !self.anchors.contains_key(&p.origin)) {
-            let live = self.read_live_volumes(players, v);
-            self.store_split(v, &live, self.saved_split.is_empty() || has_split(&live, v));
-        }
-        let plan: Vec<(String, u8)> = players
-            .iter()
-            .filter_map(|p| {
-                let target = player_target(self.anchors.get(&p.origin).copied(), self.locked, v);
-                (force || self.last_sent.get(&p.origin).copied() != Some(target))
-                    .then(|| (p.origin.clone(), target))
-            })
-            .collect();
-        if plan.is_empty() {
-            return true;
-        }
-        let results: Vec<(String, u8, bool)> = plan
-            .par_iter()
-            .map(|(orig, t)| (orig.clone(), *t, set_player_volume(&self.agent, orig, *t).is_ok()))
-            .collect();
-        let mut all_ok = true;
-        for (orig, target, ok) in results {
-            if ok {
-                self.last_sent.insert(orig, target);
-            } else {
-                all_ok = false;
-            }
-        }
-        all_ok
-    }
-
-    fn apply_abs_vol(&mut self, v: u8, prev_od: Option<u8>, bridge: &Bridge) {
-        let Ok(topo) = self.ensure_topo(false) else {
-            return;
-        };
-        // if idle while unlocked and user tweaked rooms externally (AirPlay/Sonos app), capture new split before scaling
-        if !self.locked && self.last_vol_at.is_none_or(|t| t.elapsed() >= EXT_SPLIT_IDLE) {
-            let anchor_od = prev_od.or(self.last_od_vol).unwrap_or(v);
-            let live = self.read_live_volumes(&topo.players, anchor_od);
-            if externally_changed(&live, &self.last_sent) && anchor_od > 0 && anchor_od < 100 {
-                let save = self.saved_split.is_empty() || has_split(&live, anchor_od);
-                self.store_split(anchor_od, &live, save);
-                eprintln!("[orthoplay] external split detected o0={anchor_od} ({})", fmt_vols(&topo.players, &live));
-            }
-        }
-        if !self.send_players(&topo.players, v, false)
-            && let Ok(fresh) = self.ensure_topo(true)
+        if let Some(muted) = work.mute
+            && let Err(e) = bridge.mute(muted)
         {
-            bridge.set_status_cache(&fresh.coordinators);
-            self.send_players(&fresh.players, v, true);
+            eprintln!("[orthoplay] mute failed: {e}");
         }
-        self.last_od_vol = Some(v);
-        self.last_vol_at = Some(Instant::now());
-    }
-
-    fn apply_mute(&mut self, muted: bool, bridge: &Bridge) {
-        let Ok(topo) = self.ensure_topo(false) else {
-            return;
-        };
-        let send = |agent: &ureq::Agent, cs: &[Coordinator]| {
-            cs.par_iter()
-                .try_for_each(|c| set_group_mute(agent, &c.origin, muted))
-                .is_ok()
-        };
-        if !send(&self.agent, &topo.coordinators)
-            && let Ok(fresh) = self.ensure_topo(true)
+        if let Some((v, prev_od)) = work.vol
+            && let Err(e) = mixer.volume(bridge, v, prev_od)
         {
-            bridge.set_status_cache(&fresh.coordinators);
-            send(&self.agent, &fresh.coordinators);
+            eprintln!("[orthoplay] volume failed: {e}");
         }
     }
-}
-
-fn externally_changed(live: &[(String, u8)], last_sent: &HashMap<String, u8>) -> bool {
-    !live.is_empty() && live.iter().any(|(orig, v)| last_sent.get(orig).copied() != Some(*v))
-}
-
-fn has_split(live: &[(String, u8)], od_vol: u8) -> bool {
-    live.iter().any(|(_, v)| *v != od_vol)
-}
-
-fn should_capture_split(
-    saved_empty: bool,
-    od_vol: u8,
-    live: &[(String, u8)],
-    last_sent: &HashMap<String, u8>,
-) -> bool {
-    od_vol > 0 && od_vol < 100 && (saved_empty || (externally_changed(live, last_sent) && has_split(live, od_vol)))
-}
-
-fn live_named(players: &[Coordinator], live: &[(String, u8)]) -> Vec<(String, u8)> {
-    players
-        .iter()
-        .zip(live.iter())
-        .map(|(p, (_, v))| (p.name.clone(), *v))
-        .collect()
-}
-
-fn fmt_named(items: &[(String, u8)]) -> String {
-    items.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(" ")
-}
-
-fn fmt_vols(players: &[Coordinator], live: &[(String, u8)]) -> String {
-    fmt_named(&live_named(players, live))
 }
 
 pub fn player_target(anchor: Option<Anchor>, locked: bool, v: u8) -> u8 {
@@ -523,7 +297,8 @@ pub fn map_anchored_volume(o0: u8, s0: u8, v: u8) -> u8 {
 }
 
 pub fn serve_bridge(bind: &str, seed: Option<String>) -> io::Result<()> {
-    let bridge = Bridge::new(seed);
+    let listener = TcpListener::bind(bind)?;
+    let bridge = Arc::new(Bridge::new(seed));
     match bridge.discover() {
         Ok(topo) => {
             let names: Vec<&str> = topo.coordinators.iter().map(|c| c.name.as_str()).collect();
@@ -536,7 +311,8 @@ pub fn serve_bridge(bind: &str, seed: Option<String>) -> io::Result<()> {
         Err(e) => eprintln!("[orthoplay] sonos bridge at http://{bind} (initial scan: {e})"),
     }
 
-    let listener = TcpListener::bind(bind)?;
+    let worker = Arc::clone(&bridge);
+    thread::spawn(move || run_worker(&worker));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let b = Arc::clone(&bridge);
@@ -571,7 +347,11 @@ fn handle(mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
                         )
                     })
                     .collect();
-                write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"coordinators":[{}]}}"#, items.join(",")))
+                write_json(
+                    &mut stream,
+                    "200 OK",
+                    &format!(r#"{{"ok":true,"coordinators":[{}]}}"#, items.join(",")),
+                )
             }
             Err(e) => write_err(&mut stream, "502 Bad Gateway", &e),
         },
@@ -590,14 +370,28 @@ fn handle(mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
         ("POST", "/sonos/volume") => match parse_vol_pair(&body) {
             Some((v, prev)) => {
                 bridge.enqueue_vol(v, prev);
-                write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"volume":{v},"groups":{}}}"#, bridge.cached_count()))
+                write_json(
+                    &mut stream,
+                    "200 OK",
+                    &format!(
+                        r#"{{"ok":true,"volume":{v},"groups":{}}}"#,
+                        bridge.cached_count()
+                    ),
+                )
             }
             None => write_err(&mut stream, "400 Bad Request", "bad volume"),
         },
         ("POST", "/sonos/mute") => match parse_bool(&body) {
             Some(muted) => {
                 bridge.enqueue_mute(muted);
-                write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"muted":{muted},"groups":{}}}"#, bridge.cached_count()))
+                write_json(
+                    &mut stream,
+                    "200 OK",
+                    &format!(
+                        r#"{{"ok":true,"muted":{muted},"groups":{}}}"#,
+                        bridge.cached_count()
+                    ),
+                )
             }
             None => write_err(&mut stream, "400 Bad Request", "bad mute"),
         },
@@ -619,7 +413,11 @@ fn write_json(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<()
 }
 
 fn write_err(stream: &mut TcpStream, status: &str, msg: &str) -> io::Result<()> {
-    write_json(stream, status, &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(msg)))
+    write_json(
+        stream,
+        status,
+        &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(msg)),
+    )
 }
 
 fn write_cmd(stream: &mut TcpStream, v: u8, res: Result<CmdResult, String>) -> io::Result<()> {
@@ -833,8 +631,16 @@ fn soap(
 }
 
 fn get_player_volume(agent: &ureq::Agent, origin: &str) -> Result<u8, String> {
-    let resp = soap(agent, origin, PATH_RC, SVC_RC, "GetVolume", "<InstanceID>0</InstanceID><Channel>Master</Channel>")?;
-    parse_xml_tag_u8(&resp, "CurrentVolume").ok_or_else(|| format!("missing CurrentVolume from {origin}"))
+    let resp = soap(
+        agent,
+        origin,
+        PATH_RC,
+        SVC_RC,
+        "GetVolume",
+        "<InstanceID>0</InstanceID><Channel>Master</Channel>",
+    )?;
+    parse_xml_tag_u8(&resp, "CurrentVolume")
+        .ok_or_else(|| format!("missing CurrentVolume from {origin}"))
 }
 
 fn set_player_volume(agent: &ureq::Agent, origin: &str, vol: u8) -> Result<(), String> {
@@ -846,36 +652,75 @@ fn set_player_volume(agent: &ureq::Agent, origin: &str, vol: u8) -> Result<(), S
 }
 
 fn set_group_mute(agent: &ureq::Agent, origin: &str, muted: bool) -> Result<(), String> {
-    let inner = format!("<InstanceID>0</InstanceID><DesiredMute>{}</DesiredMute>", i32::from(muted));
+    let inner = format!(
+        "<InstanceID>0</InstanceID><DesiredMute>{}</DesiredMute>",
+        i32::from(muted)
+    );
     soap(agent, origin, PATH_GRC, SVC_GRC, "SetGroupMute", &inner).map(|_| ())
 }
 
 fn snapshot_group_volume(agent: &ureq::Agent, origin: &str) -> Result<(), String> {
-    soap(agent, origin, PATH_GRC, SVC_GRC, "SnapshotGroupVolume", "<InstanceID>0</InstanceID>").map(|_| ())
+    soap(
+        agent,
+        origin,
+        PATH_GRC,
+        SVC_GRC,
+        "SnapshotGroupVolume",
+        "<InstanceID>0</InstanceID>",
+    )
+    .map(|_| ())
 }
 
 fn get_loudness(agent: &ureq::Agent, origin: &str) -> Result<bool, String> {
-    let resp = soap(agent, origin, PATH_RC, SVC_RC, "GetLoudness", "<InstanceID>0</InstanceID><Channel>Master</Channel>")?;
+    let resp = soap(
+        agent,
+        origin,
+        PATH_RC,
+        SVC_RC,
+        "GetLoudness",
+        "<InstanceID>0</InstanceID><Channel>Master</Channel>",
+    )?;
     parse_xml_tag_u8(&resp, "CurrentLoudness")
         .map(|v| v != 0)
         .ok_or_else(|| format!("missing CurrentLoudness from {origin}"))
 }
 
 fn set_loudness(agent: &ureq::Agent, origin: &str, on: bool) -> Result<(), String> {
-    let inner = format!("<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredLoudness>{}</DesiredLoudness>", i32::from(on));
+    let inner = format!(
+        "<InstanceID>0</InstanceID><Channel>Master</Channel><DesiredLoudness>{}</DesiredLoudness>",
+        i32::from(on)
+    );
     soap(agent, origin, PATH_RC, SVC_RC, "SetLoudness", &inner).map(|_| ())
 }
 
 fn get_trueplay(agent: &ureq::Agent, origin: &str) -> Result<bool, String> {
-    let resp = soap(agent, origin, PATH_RC, SVC_RC, "GetRoomCalibrationStatus", "<InstanceID>0</InstanceID>")?;
+    let resp = soap(
+        agent,
+        origin,
+        PATH_RC,
+        SVC_RC,
+        "GetRoomCalibrationStatus",
+        "<InstanceID>0</InstanceID>",
+    )?;
     parse_xml_tag_u8(&resp, "RoomCalibrationEnabled")
         .map(|v| v != 0)
         .ok_or_else(|| format!("missing RoomCalibrationEnabled from {origin}"))
 }
 
 fn set_trueplay(agent: &ureq::Agent, origin: &str, on: bool) -> Result<(), String> {
-    let inner = format!("<InstanceID>0</InstanceID><RoomCalibrationEnabled>{}</RoomCalibrationEnabled>", i32::from(on));
-    soap(agent, origin, PATH_RC, SVC_RC, "SetRoomCalibrationStatus", &inner).map(|_| ())
+    let inner = format!(
+        "<InstanceID>0</InstanceID><RoomCalibrationEnabled>{}</RoomCalibrationEnabled>",
+        i32::from(on)
+    );
+    soap(
+        agent,
+        origin,
+        PATH_RC,
+        SVC_RC,
+        "SetRoomCalibrationStatus",
+        &inner,
+    )
+    .map(|_| ())
 }
 
 fn parse_xml_tag_u8(xml: &str, tag: &str) -> Option<u8> {
@@ -885,53 +730,74 @@ fn parse_xml_tag_u8(xml: &str, tag: &str) -> Option<u8> {
     xml[s..s + e].trim().parse::<u8>().ok().map(|v| v.min(100))
 }
 
-pub fn parse_topology(raw_xml: &str) -> Topology {
-    let xml = raw_xml
-        .replace("&lt;", "<")
+fn unescape_xml(xml: &str) -> String {
+    xml.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
-        .replace("&amp;", "&");
-    let mut coord_uuids = Vec::new();
-    let mut scan = xml.as_str();
-    while let Some(i) = scan.find("<ZoneGroup ") {
-        let rest = &scan[i..];
-        let Some(end) = rest.find('>') else { break };
-        if let Some(uuid) = xml_attr(&rest[..end], "Coordinator")
-            && !coord_uuids.iter().any(|u| u == uuid)
-        {
-            coord_uuids.push(uuid.to_owned());
-        }
-        scan = &rest[end + 1..];
-    }
+        .replace("&amp;", "&")
+}
 
-    let mut members: HashMap<String, Coordinator> = HashMap::new();
-    let mut mscan = xml.as_str();
-    while let Some(i) = mscan.find("<ZoneGroupMember ") {
-        let rest = &mscan[i..];
-        let Some(end) = rest.find('>') else { break };
-        let tag = &rest[..end];
-        if xml_attr(tag, "Invisible") != Some("1")
-            && let Some(uuid) = xml_attr(tag, "UUID")
-            && let Some(loc) = xml_attr(tag, "Location")
+pub fn parse_topology(raw_xml: &str) -> Topology {
+    // The SOAP field contains a second XML document. Decode its envelope
+    // before scanning tags, but defer room-name entities until after parsing.
+    let decoded;
+    let xml = if raw_xml.contains("&lt;ZoneGroup") {
+        decoded = unescape_xml(raw_xml);
+        &decoded
+    } else {
+        raw_xml
+    };
+    let mut coord_uuids = Vec::new();
+    let mut members = HashMap::new();
+    for element in xml.split('<').skip(1) {
+        let Some((tag, _)) = element.split_once('>') else {
+            continue;
+        };
+        let Some((kind, attrs)) = tag.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if kind == "ZoneGroup" {
+            coord_uuids.extend(xml_attr(attrs, "Coordinator"));
+            continue;
+        }
+        if kind != "ZoneGroupMember" {
+            continue;
+        }
+        if xml_attr(attrs, "Invisible") != Some("1")
+            && let Some(uuid) = xml_attr(attrs, "UUID")
+            && let Some(loc) = xml_attr(attrs, "Location")
             && let Some(origin) = origin_from_location(loc)
         {
-            let name = xml_attr(tag, "ZoneName").unwrap_or("Sonos").to_owned();
-            members.insert(uuid.to_owned(), Coordinator { name, origin });
+            let name = unescape_xml(xml_attr(attrs, "ZoneName").unwrap_or("Sonos"));
+            members.insert(uuid, Coordinator { name, origin });
         }
-        mscan = &rest[end + 1..];
     }
 
     let mut players: Vec<Coordinator> = members.values().cloned().collect();
     players.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.origin.cmp(&b.origin)));
-    let coordinators = coord_uuids.into_iter().filter_map(|u| members.remove(&u)).collect();
-    Topology { coordinators, players }
+    let coordinators = coord_uuids
+        .into_iter()
+        .filter_map(|u| members.remove(u))
+        .collect();
+    Topology {
+        coordinators,
+        players,
+    }
 }
 
 fn xml_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let pat = format!(r#"{name}=""#);
-    let val = &tag[tag.find(&pat)? + pat.len()..];
-    Some(&val[..val.find('"')?])
+    let mut fields = tag.split('"');
+    while let (Some(key), Some(value)) = (fields.next(), fields.next()) {
+        if key
+            .trim()
+            .strip_suffix('=')
+            .is_some_and(|k| k.trim_end() == name)
+        {
+            return Some(value);
+        }
+    }
+    None
 }
 
 fn origin_from_location(loc: &str) -> Option<String> {
@@ -957,7 +823,10 @@ pub fn parse_vol_pair(body: &str) -> Option<(u8, Option<u8>)> {
     if let Some(raw) = s.strip_prefix("v:") {
         let raw = raw.trim();
         if let Some((a, b)) = raw.split_once(':') {
-            return Some((a.trim().parse::<u8>().ok()?.min(100), b.trim().parse::<u8>().ok().map(|v| v.min(100))));
+            return Some((
+                a.trim().parse::<u8>().ok()?.min(100),
+                b.trim().parse::<u8>().ok().map(|v| v.min(100)),
+            ));
         }
         return raw.parse::<u8>().ok().map(|v| (v.min(100), None));
     }
@@ -972,7 +841,9 @@ pub fn parse_vol(body: &str) -> Option<u8> {
     }
     let idx = s.find("volume").or_else(|| s.find("anchor"))?;
     let tail = s[idx..].split_once(':')?.1.trim();
-    let end = tail.find(|c: char| !c.is_ascii_digit()).unwrap_or(tail.len());
+    let end = tail
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(tail.len());
     tail[..end].parse::<u8>().ok().map(|v| v.min(100))
 }
 
@@ -1056,7 +927,10 @@ mod tests {
         assert_eq!(t.coordinators.len(), 1);
         assert_eq!(t.coordinators[0].name, "Entryway");
         assert_eq!(
-            t.players.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            t.players
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["Entryway", "Play", "Surround"]
         );
 
@@ -1067,7 +941,10 @@ mod tests {
             &lt;/ZoneGroups&gt;"#;
         let m = parse_topology(multi);
         assert_eq!(
-            m.coordinators.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            m.coordinators
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
             vec!["Entryway", "Play"]
         );
     }
@@ -1082,24 +959,29 @@ mod tests {
         assert_eq!(parse_vol(r#"{"volume": 42}"#), Some(42));
         assert_eq!(parse_vol("nope"), None);
 
-        // split preservation invariants: never wipe saved split at v=0 or when unchanged
-        let last = HashMap::from([("a".into(), 16_u8), ("b".into(), 28_u8)]);
-        let same = vec![("a".into(), 16_u8), ("b".into(), 28_u8)];
-        let at_zero = vec![("a".into(), 0_u8), ("b".into(), 0_u8)];
-        let flat_at_od = vec![("a".into(), 22_u8), ("b".into(), 22_u8)];
-        let ext_split = vec![("a".into(), 12_u8), ("b".into(), 34_u8)];
-        let sonos_uniform_split = vec![("a".into(), 30_u8), ("b".into(), 30_u8)];
-        assert!(should_capture_split(true, 22, &same, &last));
-        assert!(!should_capture_split(false, 22, &same, &last));
-        assert!(!should_capture_split(false, 0, &at_zero, &last));
-        assert!(!should_capture_split(false, 22, &flat_at_od, &last));
-        assert!(should_capture_split(false, 22, &ext_split, &last));
-        assert!(should_capture_split(false, 22, &sonos_uniform_split, &last));
         assert_eq!(parse_bool("1"), Some(true));
         assert_eq!(parse_bool("0"), Some(false));
         assert_eq!(parse_bool("on"), Some(true));
         assert_eq!(parse_bool("off"), Some(false));
         assert_eq!(parse_bool(r#"{"muted":true}"#), Some(true));
         assert_eq!(parse_bool("wat"), None);
+    }
+
+    #[test]
+    fn topology_handles_nested_entities_and_similar_attribute_names() {
+        let xml = r#"&lt;ZoneGroup Coordinator=&quot;A&quot;&gt;
+        &lt;ZoneGroupMember BootUUID="B" UUID="A"
+            Location="http://192.0.2.1:1400/device.xml" ZoneName="A &amp;amp; &amp;quot;B&amp;quot;"/&gt;"#;
+        let topo = parse_topology(xml);
+        assert_eq!(topo.coordinators[0].name, "A & \"B\"");
+    }
+
+    #[test]
+    fn conflation_keeps_earliest_drag_start_and_latest_volume() {
+        let bridge = Bridge::new(None);
+        bridge.enqueue_vol(21, Some(20));
+        bridge.enqueue_vol(25, None);
+        bridge.enqueue_vol(29, Some(25));
+        assert_eq!(lock(&bridge.mbox).vol, Some((29, Some(20))));
     }
 }
