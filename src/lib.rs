@@ -6,10 +6,8 @@ pub mod patches;
 pub mod serve;
 pub mod verify;
 
-use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct BuildReport {
@@ -28,26 +26,26 @@ pub struct BuildReport {
     pub elapsed_us: u128,
 }
 
+pub fn preview(upstream: &Path) -> Result<(patch::PatchResult, patch::PatchResult), String> {
+    patch_bundles(&fetch::Cache::new(upstream, false).sources()?)
+}
+
+fn patch_bundles(
+    sources: &fetch::Sources,
+) -> Result<(patch::PatchResult, patch::PatchResult), String> {
+    let js =
+        patch::apply_all(&sources.js, patches::JS_PATCHES).map_err(|e| format!("js patch: {e}"))?;
+    let css = patch::apply_all(&sources.css, patches::CSS_PATCHES)
+        .map_err(|e| format!("css patch: {e}"))?;
+    Ok((js, css))
+}
+
 pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
     let t0 = std::time::Instant::now();
 
-    let js_path = upstream.join("assets").join(manifest::UPSTREAM_JS_NAME);
-    let css_path = upstream.join("assets").join(manifest::UPSTREAM_CSS_NAME);
-    let html_path = upstream.join("index.html");
-
-    if !html_path.is_file() || !js_path.is_file() || !css_path.is_file() {
-        fetch::fetch_upstream(upstream, false)?;
-    }
-
-    let raw_js = read_verified_asset(&js_path, manifest::UPSTREAM_JS_NAME)?;
-    let raw_css = read_verified_asset(&css_path, manifest::UPSTREAM_CSS_NAME)?;
-    let raw_html = fs::read_to_string(&html_path).map_err(|e| format!("read index.html: {e}"))?;
-    fetch::validate_html_head(&raw_html)?;
-
-    let patched_js =
-        patch::apply_all(&raw_js, patches::JS_PATCHES).map_err(|e| format!("js patch: {e}"))?;
-    let patched_css =
-        patch::apply_all(&raw_css, patches::CSS_PATCHES).map_err(|e| format!("css patch: {e}"))?;
+    let cache = fetch::Cache::new(upstream, false);
+    let sources = cache.sources()?;
+    let (patched_js, patched_css) = patch_bundles(&sources)?;
 
     // stable filenames w/ ?v=<hash> bust cache instantly while cached index.html never 404s across deploys
     let js_sha256 = fetch::sha256_hex(patched_js.output.as_bytes());
@@ -56,30 +54,22 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
     let css_file = "application.css".to_owned();
     let js_url = format!("{js_file}?v={}", &js_sha256[..12]);
     let css_url = format!("{css_file}?v={}", &css_sha256[..12]);
-    let patched_html = patch_html(&raw_html, &js_url, &css_url)?;
+    let patched_html = render_html(&sources.head, &js_url, &css_url);
 
-    let dist_assets = dist.join("assets");
-    fs::create_dir_all(&dist_assets).map_err(|e| format!("mkdir dist: {e}"))?;
-    let assets_synced = sync_assets_tree(&upstream.join("assets"), &dist_assets)
-        .map_err(|e| format!("sync assets: {e}"))?;
-
-    write_if_changed(&dist_assets.join(&js_file), patched_js.output.as_bytes())
-        .map_err(|e| format!("write js: {e}"))?;
-    write_if_changed(&dist_assets.join(&css_file), patched_css.output.as_bytes())
-        .map_err(|e| format!("write css: {e}"))?;
-    write_if_changed(&dist.join("index.html"), patched_html.as_bytes())
-        .map_err(|e| format!("write html: {e}"))?;
+    let assets_synced = cache.sync_assets(&sources, Some(dist))?;
+    let assets = dist.join("assets");
+    write_if_changed(&assets.join(&js_file), patched_js.output.as_bytes())?;
+    write_if_changed(&assets.join(&css_file), patched_css.output.as_bytes())?;
     write_if_changed(
         &dist.join("manifest.webmanifest"),
         patches::WEB_MANIFEST.as_bytes(),
-    )
-    .map_err(|e| format!("write manifest: {e}"))?;
-    write_if_changed(&dist.join(".nojekyll"), b"").map_err(|e| format!("write .nojekyll: {e}"))?;
+    )?;
+    write_if_changed(&dist.join(".nojekyll"), b"")?;
     write_if_changed(
         &dist.join("CNAME"),
         format!("{}\n", manifest::SITE_DOMAIN).as_bytes(),
-    )
-    .map_err(|e| format!("write CNAME: {e}"))?;
+    )?;
+    write_if_changed(&dist.join("index.html"), patched_html.as_bytes())?;
 
     Ok(BuildReport {
         js_file,
@@ -99,16 +89,15 @@ pub fn build_site(upstream: &Path, dist: &Path) -> Result<BuildReport, String> {
 }
 
 pub fn patch_html(raw_html: &str, js_file: &str, css_file: &str) -> Result<String, String> {
-    let start = raw_html
-        .find(manifest::HTML_BOOT_MARKER)
-        .ok_or("index.html missing boot script start")?;
-    let close = "</script>";
-    let rel_end = raw_html[start..]
-        .find(close)
-        .ok_or("index.html missing closing </script>")?;
-    let end = start + rel_end + close.len();
+    Ok(render_html(
+        fetch::verified_head(raw_html)?,
+        js_file,
+        css_file,
+    ))
+}
 
-    let head = raw_html[..start]
+fn render_html(head: &str, js_file: &str, css_file: &str) -> String {
+    let mut head = head
         .replacen(
             r#"<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0" />"#,
             r#"<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover" />"#,
@@ -127,68 +116,29 @@ pub fn patch_html(raw_html: &str, js_file: &str, css_file: &str) -> Result<Strin
         .replacen(manifest::UPSTREAM_JS_NAME, js_file, 1)
         .replacen(manifest::UPSTREAM_CSS_NAME, css_file, 1);
 
-    let mut out = String::with_capacity(head.len() + patches::HTML_BOOT_SCRIPT.len() + raw_html.len() - end);
-    out.push_str(&head);
-    out.push_str(patches::HTML_BOOT_SCRIPT);
-    out.push_str(&raw_html[end..]);
-    Ok(out)
+    head.push_str(patches::HTML_BOOT_SCRIPT);
+    head.push_str(manifest::HTML_SUFFIX);
+    head
 }
 
-fn read_verified_asset(path: &Path, filename: &str) -> Result<String, String> {
-    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    fetch::verify_sha256(filename, &bytes)?;
-    String::from_utf8(bytes).map_err(|e| format!("utf8 {}: {e}", path.display()))
-}
-
-fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Ok(existing) = fs::read(path)
-        && existing == bytes
-    {
-        return Ok(());
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
     }
-    fs::write(path, bytes)
 }
 
-fn collect_static_pairs(
-    src: &Path,
-    dst: &Path,
-    pairs: &mut Vec<(PathBuf, PathBuf)>,
-) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let path = entry?.path();
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        if name == ".DS_Store" {
-            continue;
-        }
-        let target = dst.join(name);
-        if path.is_dir() {
-            collect_static_pairs(&path, &target, pairs)?;
-        } else {
-            let fname = name.to_string_lossy();
-            if fname != manifest::UPSTREAM_JS_NAME && fname != manifest::UPSTREAM_CSS_NAME {
-                pairs.push((path, target));
-            }
-        }
+fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if read_optional(path)?.as_deref() != Some(bytes) {
+        write(path, bytes)?;
     }
     Ok(())
 }
 
-fn sync_assets_tree(src: &Path, dst: &Path) -> io::Result<usize> {
-    let mut pairs = Vec::new();
-    collect_static_pairs(src, dst, &mut pairs)?;
-    pairs.par_iter().try_for_each(|(from, to)| {
-        // sprockets filenames embed sha256 so matching byte len guarantees identical content
-        let same = matches!(
-            (fs::metadata(from), fs::metadata(to)),
-            (Ok(sm), Ok(dm)) if sm.len() == dm.len()
-        );
-        if !same {
-            fs::copy(from, to)?;
-        }
-        Ok::<(), io::Error>(())
-    })?;
-    Ok(pairs.len() + 2)
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+    fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
 }

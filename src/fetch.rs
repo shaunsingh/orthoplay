@@ -1,8 +1,8 @@
 use crate::manifest;
+use crate::{read_optional, write, write_if_changed};
 use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,7 +15,9 @@ pub fn verify_sha256(name: &str, bytes: &[u8]) -> Result<(), String> {
         .ok_or_else(|| format!("asset lacks sha256 fingerprint: {name}"))?;
     let actual = sha256_hex(bytes);
     if actual != expected {
-        return Err(format!("sha256 mismatch for {name}: expected {expected}, got {actual}"));
+        return Err(format!(
+            "sha256 mismatch for {name}: expected {expected}, got {actual}"
+        ));
     }
     Ok(())
 }
@@ -31,89 +33,112 @@ pub fn collect_asset_refs(src: &str, out: &mut BTreeSet<String>) {
 }
 
 pub fn fetch_upstream(upstream: &Path, force: bool) -> Result<usize, String> {
-    fs::create_dir_all(upstream.join("assets")).map_err(|e| format!("mkdir upstream: {e}"))?;
-
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(20)))
-        .build()
-        .new_agent();
-
-    let html_path = upstream.join("index.html");
-    let html = if !force && html_path.is_file() {
-        let text =
-            fs::read_to_string(&html_path).map_err(|e| format!("read cached index.html: {e}"))?;
-        validate_html_head(&text)?;
-        text
-    } else {
-        let raw = get_bytes(&agent, &format!("{}/", manifest::UPSTREAM_ORIGIN))?;
-        let text = String::from_utf8(raw).map_err(|e| format!("index.html utf8: {e}"))?;
-        validate_html_head(&text)?;
-        fs::write(&html_path, text.as_bytes()).map_err(|e| format!("write index.html: {e}"))?;
-        text
-    };
-
-    // css must land first so we can scrape its font/img refs
-    let css_rel = format!("/assets/{}", manifest::UPSTREAM_CSS_NAME);
-    fetch_verified_asset(&agent, upstream, &css_rel, force)?;
-    let css = fs::read_to_string(upstream.join("assets").join(manifest::UPSTREAM_CSS_NAME))
-        .map_err(|e| format!("read css: {e}"))?;
-
-    let mut refs = BTreeSet::new();
-    collect_asset_refs(&html, &mut refs);
-    collect_asset_refs(&css, &mut refs);
-    refs.insert(format!("/assets/{}", manifest::UPSTREAM_JS_NAME));
-    refs.remove(&css_rel);
-
-    let remaining: Vec<String> = refs.into_iter().collect();
-    remaining
-        .par_iter()
-        .try_for_each(|rel| fetch_verified_asset(&agent, upstream, rel, force))?;
-
-    Ok(remaining.len() + 1)
+    let cache = Cache::new(upstream, force);
+    let sources = cache.sources()?;
+    cache.sync_assets(&sources, None)
 }
 
 pub fn validate_html_head(html: &str) -> Result<(), String> {
-    let idx = html
-        .find(manifest::HTML_BOOT_MARKER)
+    verified_head(html).map(drop)
+}
+
+pub(crate) fn verified_head(html: &str) -> Result<&str, String> {
+    let (head, boot) = html
+        .split_once(manifest::HTML_BOOT_MARKER)
         .ok_or("index.html missing expected boot script marker")?;
-    let actual = sha256_hex(&html.as_bytes()[..idx]);
+    let actual = sha256_hex(head.as_bytes());
     if actual != manifest::UPSTREAM_HTML_HEAD_SHA256 {
         return Err(format!(
             "index.html static prefix sha256 mismatch: expected {}, got {actual}",
             manifest::UPSTREAM_HTML_HEAD_SHA256
         ));
     }
-    Ok(())
+    if !matches!(
+        boot.split_once("</script>"),
+        Some((_, manifest::HTML_SUFFIX))
+    ) {
+        return Err("unexpected index.html boot script ending or suffix".into());
+    }
+    Ok(head)
 }
 
-fn fetch_verified_asset(
-    agent: &ureq::Agent,
-    upstream: &Path,
-    rel_url: &str,
+pub(crate) struct Sources {
+    pub head: String,
+    pub js: String,
+    pub css: String,
+}
+
+pub(crate) struct Cache<'a> {
+    root: &'a Path,
     force: bool,
-) -> Result<(), String> {
-    let rel = rel_url.trim_start_matches('/');
-    let dest = upstream.join(rel);
-    let fname = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("bad asset path: {rel_url}"))?;
+    agent: ureq::Agent,
+}
 
-    if !force
-        && dest.is_file()
-        && let Ok(existing) = fs::read(&dest)
-        && verify_sha256(fname, &existing).is_ok()
-    {
-        return Ok(());
+impl<'a> Cache<'a> {
+    pub fn new(root: &'a Path, force: bool) -> Self {
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build()
+            .new_agent();
+        Self { root, force, agent }
     }
 
-    let url = format!("{}{rel_url}", manifest::UPSTREAM_ORIGIN);
-    let bytes = get_bytes(agent, &url)?;
-    verify_sha256(fname, &bytes)?;
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    pub fn sources(&self) -> Result<Sources, String> {
+        let text =
+            |rel: &str| String::from_utf8(self.load(rel)?).map_err(|e| format!("utf8 {rel}: {e}"));
+        Ok(Sources {
+            head: text("index.html")?,
+            js: text(&format!("assets/{}", manifest::UPSTREAM_JS_NAME))?,
+            css: text(&format!("assets/{}", manifest::UPSTREAM_CSS_NAME))?,
+        })
     }
-    fs::write(&dest, &bytes).map_err(|e| format!("write {}: {e}", dest.display()))
+
+    // Follow only references rooted in the pinned HTML and CSS, never the cache tree.
+    pub fn sync_assets(&self, sources: &Sources, dist: Option<&Path>) -> Result<usize, String> {
+        let mut refs = BTreeSet::new();
+        collect_asset_refs(&sources.head, &mut refs);
+        collect_asset_refs(&sources.css, &mut refs);
+        for name in [manifest::UPSTREAM_JS_NAME, manifest::UPSTREAM_CSS_NAME] {
+            refs.remove(&format!("/assets/{name}"));
+        }
+        refs.par_iter().try_for_each(|url| {
+            let rel = &url[1..];
+            let bytes = self.load(rel)?;
+            if let Some(dir) = dist {
+                write_if_changed(&dir.join(rel), &bytes)?;
+            }
+            Ok::<_, String>(())
+        })?;
+        Ok(refs.len() + 2)
+    }
+
+    fn load(&self, rel: &str) -> Result<Vec<u8>, String> {
+        let path = self.root.join(rel);
+        let (mut bytes, save) = match read_optional(&path)? {
+            Some(bytes) if !self.force => (bytes, false),
+            cached => {
+                let route = if rel == "index.html" { "" } else { rel };
+                let bytes = get_bytes(
+                    &self.agent,
+                    &format!("{}/{route}", manifest::UPSTREAM_ORIGIN),
+                )?;
+                let changed = cached.as_ref() != Some(&bytes);
+                (bytes, changed)
+            }
+        };
+        let len = if rel == "index.html" {
+            let html = std::str::from_utf8(&bytes).map_err(|e| format!("utf8 {rel}: {e}"))?;
+            verified_head(html)?.len()
+        } else {
+            verify_sha256(rel, &bytes)?;
+            bytes.len()
+        };
+        if save {
+            write(&path, &bytes)?;
+        }
+        bytes.truncate(len);
+        Ok(bytes)
+    }
 }
 
 fn get_bytes(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {

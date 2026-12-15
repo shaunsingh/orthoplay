@@ -1,8 +1,6 @@
 use clap::{Parser, Subcommand};
-use orthoplay::{bridge, fetch, manifest, patch, patches, serve, verify};
-use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
+use orthoplay::{bridge, fetch, manifest, patches, serve, verify};
+use std::path::Path;
 use std::process;
 
 #[derive(Parser)]
@@ -41,16 +39,18 @@ enum Cmd {
 
 fn main() {
     let cli = Cli::parse();
-    let root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let upstream = root.join("upstream");
-    let dist = root.join("dist");
-    let js_tests = root.join("tests/verify_patched_app.js");
+    let upstream = Path::new("upstream");
+    let dist = Path::new("dist");
+    let js_tests = Path::new("tests/verify_patched_app.js");
 
     let res = match cli.cmd.unwrap_or(Cmd::Build) {
-        Cmd::Fetch { force } => fetch::fetch_upstream(&upstream, force).map(|n| {
-            println!("fetched & verified {n} assets from {}", manifest::UPSTREAM_ORIGIN);
+        Cmd::Fetch { force } => fetch::fetch_upstream(upstream, force).map(|n| {
+            println!(
+                "fetched & verified {n} assets from {}",
+                manifest::UPSTREAM_ORIGIN
+            );
         }),
-        Cmd::Build => orthoplay::build_site(&upstream, &dist).map(|rep| {
+        Cmd::Build => orthoplay::build_site(upstream, dist).map(|rep| {
             println!(
                 "built {} in {}.{:02} ms ({} js, {} css spans; {} assets)",
                 manifest::SITE_DOMAIN,
@@ -64,7 +64,7 @@ fn main() {
             println!("  css  {} ({} B)", &rep.css_sha256[..16], rep.css_bytes);
             println!("  html {}", &rep.html_sha256[..16]);
         }),
-        Cmd::Verify => verify::verify_site(&upstream, &dist, &js_tests).map(|sum| {
+        Cmd::Verify => verify::verify_site(upstream, dist, js_tests).map(|sum| {
             println!(
                 "verified {} ({} assets, runtime={})",
                 manifest::SITE_DOMAIN,
@@ -75,9 +75,9 @@ fn main() {
                 println!("  {line}");
             }
         }),
-        Cmd::Diff => print_patch_table(&upstream),
-        Cmd::Serve { bind } => orthoplay::build_site(&upstream, &dist)
-            .and_then(|_| serve::serve_dir(&bind, &dist).map_err(|e| format!("serve: {e}"))),
+        Cmd::Diff => print_patch_table(upstream),
+        Cmd::Serve { bind } => orthoplay::build_site(upstream, dist)
+            .and_then(|_| serve::serve_dir(&bind, dist).map_err(|e| format!("serve: {e}"))),
         Cmd::Bridge { bind, sonos } => {
             bridge::serve_bridge(&bind, sonos).map_err(|e| format!("bridge: {e}"))
         }
@@ -90,18 +90,11 @@ fn main() {
 }
 
 fn print_patch_table(upstream: &Path) -> Result<(), String> {
-    let js_path = upstream.join("assets").join(manifest::UPSTREAM_JS_NAME);
-    let css_path = upstream.join("assets").join(manifest::UPSTREAM_CSS_NAME);
-    if !js_path.is_file() || !css_path.is_file() {
-        fetch::fetch_upstream(upstream, false)?;
-    }
-
-    for (label, path, list) in [
-        ("JS", js_path, patches::JS_PATCHES),
-        ("CSS", css_path, patches::CSS_PATCHES),
+    let (js, css) = orthoplay::preview(upstream)?;
+    for (label, res, list) in [
+        ("JS", js, patches::JS_PATCHES),
+        ("CSS", css, patches::CSS_PATCHES),
     ] {
-        let src = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let res = patch::apply_all(&src, list).map_err(|e| e.to_string())?;
         println!(
             "=== {label} ({} spans, delta {:+} B) ===",
             res.spans.len(),
@@ -113,6 +106,9 @@ fn print_patch_table(upstream: &Path) -> Result<(), String> {
         }
     }
     println!("=== HTML (1 dynamic boot block) ===");
-    println!("  [1x] {:38} stub Raven, seed speakers_list from localStorage", "html_boot_script");
+    println!(
+        "  [1x] {:38} stub Raven, seed speakers_list from localStorage",
+        "html_boot_script"
+    );
     Ok(())
 }
