@@ -2,12 +2,14 @@ use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const CACHE_TTL: Duration = Duration::from_secs(20);
 const REDISCOVER_COOLDOWN: Duration = Duration::from_secs(5);
+const EXT_SPLIT_IDLE: Duration = Duration::from_millis(1500);
+const CMD_TIMEOUT: Duration = Duration::from_secs(4);
 const SSDP_ADDR: &str = "239.255.255.250:1900";
 const SSDP_QUERY: &[u8] = b"M-SEARCH * HTTP/1.1\r\n\
 HOST: 239.255.255.250:1900\r\n\
@@ -51,17 +53,29 @@ enum DspOp {
     Trueplay(bool),
 }
 
+#[derive(Clone, Copy)]
 enum SyncCmd {
     Anchor(u8),
     Lock(u8),
     Unlock(u8),
 }
 
-// single-flight conflating mailbox: HTTP handlers return <2ms, worker applies only latest target
+struct CmdResult {
+    locked: bool,
+    groups: usize,
+    players: Vec<(String, u8)>,
+}
+
+struct CmdReq {
+    cmd: SyncCmd,
+    reply: mpsc::SyncSender<Result<CmdResult, String>>,
+}
+
+// single-flight conflating mailbox: /volume returns <1ms, button cmds wait ~20ms for verified completion
 #[derive(Default)]
 struct Mailbox {
-    cmd: Option<SyncCmd>,
-    vol: Option<u8>,
+    cmd: Option<CmdReq>,
+    vol: Option<(u8, Option<u8>)>,
     mute: Option<bool>,
 }
 
@@ -71,6 +85,8 @@ struct WorkerState {
     topo: Topology,
     topo_updated: Option<Instant>,
     last_rediscover: Option<Instant>,
+    last_vol_at: Option<Instant>,
+    last_od_vol: Option<u8>,
     locked: bool,
     anchors: HashMap<String, Anchor>,
     saved_split: HashMap<String, Anchor>,
@@ -107,15 +123,24 @@ impl Bridge {
         bridge
     }
 
-    fn enqueue_cmd(&self, cmd: SyncCmd) {
-        let mut m = lock(&self.mbox);
-        m.cmd = Some(cmd);
-        m.vol = None;
+    fn run_cmd(&self, cmd: SyncCmd) -> Result<CmdResult, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        {
+            let mut m = lock(&self.mbox);
+            m.cmd = Some(CmdReq { cmd, reply: tx });
+            m.vol = None;
+        }
         self.wake.notify_one();
+        rx.recv_timeout(CMD_TIMEOUT)
+            .map_err(|_| "sonos command superseded or timed out".to_owned())?
     }
 
-    fn enqueue_vol(&self, od_vol: u8) {
-        lock(&self.mbox).vol = Some(od_vol.min(100));
+    fn enqueue_vol(&self, od_vol: u8, prev_od: Option<u8>) {
+        let mut m = lock(&self.mbox);
+        // keep earliest drag-start anchor across conflated volume ticks
+        let keep_prev = m.vol.and_then(|(_, p)| p).or(prev_od);
+        m.vol = Some((od_vol.min(100), keep_prev));
+        drop(m);
         self.wake.notify_one();
     }
 
@@ -178,6 +203,8 @@ fn run_worker(bridge: &Bridge, agent: ureq::Agent, seed: Option<String>) {
         },
         topo_updated: None,
         last_rediscover: None,
+        last_vol_at: None,
+        last_od_vol: None,
         locked: false,
         anchors: HashMap::new(),
         saved_split: HashMap::new(),
@@ -200,44 +227,15 @@ fn run_worker(bridge: &Bridge, agent: ureq::Agent, seed: Option<String>) {
             std::mem::take(&mut *m)
         };
 
-        if let Some(cmd) = work.cmd {
-            match cmd {
-                SyncCmd::Anchor(o0) => {
-                    if let Ok(topo) = ws.ensure_topo(true) {
-                        bridge.set_status_cache(&topo.coordinators);
-                        ws.locked = false;
-                        ws.capture_split(&topo.players, o0);
-                        ws.saved_split.clone_from(&ws.anchors);
-                    }
-                }
-                SyncCmd::Lock(v) => {
-                    if let Ok(topo) = ws.ensure_topo(true) {
-                        bridge.set_status_cache(&topo.coordinators);
-                        // snapshot live per-room split right before flattening to exact v
-                        if !ws.locked {
-                            ws.capture_split(&topo.players, v);
-                            ws.saved_split.clone_from(&ws.anchors);
-                        }
-                        ws.locked = true;
-                        ws.send_players(&topo.players, v, true);
-                    }
-                }
-                SyncCmd::Unlock(v) => {
-                    if let Ok(topo) = ws.ensure_topo(false) {
-                        ws.locked = false;
-                        if !ws.saved_split.is_empty() {
-                            ws.anchors.clone_from(&ws.saved_split);
-                        }
-                        ws.send_players(&topo.players, v, true);
-                    }
-                }
-            }
+        if let Some(req) = work.cmd {
+            let res = ws.exec_cmd(req.cmd, bridge);
+            let _ = req.reply.send(res);
         }
         if let Some(muted) = work.mute {
             ws.apply_mute(muted, bridge);
         }
-        if let Some(v) = work.vol {
-            ws.apply_abs_vol(v, bridge);
+        if let Some((v, prev_od)) = work.vol {
+            ws.apply_abs_vol(v, prev_od, bridge);
         }
     }
 }
@@ -253,6 +251,10 @@ impl WorkerState {
         if !self.topo.players.is_empty() && fresh_enough {
             return Ok(self.topo.clone());
         }
+        self.refresh_topo()
+    }
+
+    fn refresh_topo(&mut self) -> Result<Topology, String> {
         self.last_rediscover = Some(Instant::now());
         let hints: Vec<String> = self.topo.players.iter().map(|c| c.origin.clone()).collect();
         let topo = discover_topology(&self.agent, self.seed.as_deref(), &hints)?;
@@ -261,30 +263,130 @@ impl WorkerState {
         Ok(topo)
     }
 
-    fn capture_split(&mut self, players: &[Coordinator], o0: u8) {
-        let fetched: Vec<(String, Option<u8>)> = players
+    fn read_live_volumes(&self, players: &[Coordinator], fallback: u8) -> Vec<(String, u8)> {
+        players
             .par_iter()
-            .map(|p| (p.origin.clone(), get_player_volume(&self.agent, &p.origin).ok()))
-            .collect();
+            .map(|p| {
+                let v = get_player_volume(&self.agent, &p.origin).unwrap_or(fallback);
+                (p.origin.clone(), v)
+            })
+            .collect()
+    }
 
+    fn store_split(&mut self, o0: u8, live: &[(String, u8)], save_split: bool) {
         self.anchors.clear();
         self.last_sent.clear();
-        for (origin, s0) in fetched {
-            let s0 = s0.unwrap_or(o0);
+        for (origin, s0) in live {
             // if a player starts at 0, lock 1:1 from 0 so turning up wakes it immediately
-            let anchor = if s0 == 0 {
+            let anchor = if *s0 == 0 {
                 Anchor { o0: 0, s0: 0 }
             } else {
-                Anchor { o0, s0 }
+                Anchor { o0, s0: *s0 }
             };
             self.anchors.insert(origin.clone(), anchor);
-            self.last_sent.insert(origin, s0);
+            self.last_sent.insert(origin.clone(), *s0);
         }
+        if save_split {
+            self.saved_split.clone_from(&self.anchors);
+        }
+    }
+
+    fn exec_cmd(&mut self, cmd: SyncCmd, bridge: &Bridge) -> Result<CmdResult, String> {
+        let topo = self.refresh_topo()?;
+        bridge.set_status_cache(&topo.coordinators);
+        let players_out = match cmd {
+            SyncCmd::Anchor(o0) => {
+                let live = self.read_live_volumes(&topo.players, o0);
+                let ext = externally_changed(&live, &self.last_sent);
+                let split = has_split(&live, o0);
+                if self.locked && !ext && !self.saved_split.is_empty() {
+                    // client reconnected while bridge still locked: preserve lock & remembered split
+                    eprintln!("[orthoplay] sync o0={o0} (kept locked, live={})", fmt_vols(&topo.players, &live));
+                } else {
+                    self.locked = false;
+                    let save = self.saved_split.is_empty() || split;
+                    self.store_split(o0, &live, save);
+                    eprintln!("[orthoplay] sync o0={o0} save={save} ({})", fmt_vols(&topo.players, &live));
+                }
+                self.last_od_vol = Some(o0);
+                self.last_vol_at = Some(Instant::now());
+                live_named(&topo.players, &live)
+            }
+            SyncCmd::Lock(v) => {
+                let live = self.read_live_volumes(&topo.players, v);
+                if !self.locked && should_capture_split(self.saved_split.is_empty(), v, &live, &self.last_sent) {
+                    self.store_split(v, &live, true);
+                }
+                self.locked = true;
+                let applied = self.send_with_retry(&topo, v, bridge);
+                self.last_od_vol = Some(v);
+                self.last_vol_at = Some(Instant::now());
+                eprintln!(
+                    "[orthoplay] lock v={v} ({} -> {})",
+                    fmt_vols(&topo.players, &live),
+                    fmt_named(&applied)
+                );
+                applied
+            }
+            SyncCmd::Unlock(v) => {
+                let live = self.read_live_volumes(&topo.players, v);
+                self.locked = false;
+                if !self.saved_split.is_empty() {
+                    self.anchors.clone_from(&self.saved_split);
+                }
+                let applied = self.send_with_retry(&topo, v, bridge);
+                self.last_od_vol = Some(v);
+                self.last_vol_at = Some(Instant::now());
+                eprintln!(
+                    "[orthoplay] unlock v={v} ({} -> {})",
+                    fmt_vols(&topo.players, &live),
+                    fmt_named(&applied)
+                );
+                applied
+            }
+        };
+        Ok(CmdResult {
+            locked: self.locked,
+            groups: topo.coordinators.len(),
+            players: players_out,
+        })
+    }
+
+    fn send_with_retry(&mut self, topo: &Topology, v: u8, bridge: &Bridge) -> Vec<(String, u8)> {
+        let ok = self.send_players(&topo.players, v, true);
+        let active_topo = if ok {
+            topo.clone()
+        } else if let Ok(fresh) = self.refresh_topo() {
+            bridge.set_status_cache(&fresh.coordinators);
+            let _ = self.send_players(&fresh.players, v, true);
+            fresh
+        } else {
+            topo.clone()
+        };
+        // refresh Sonos group volume snapshots so grouped AirPlay sliders reflect per-player changes immediately
+        if active_topo.players.len() > active_topo.coordinators.len() {
+            active_topo.coordinators.par_iter().for_each(|c| {
+                let _ = snapshot_group_volume(&self.agent, &c.origin);
+            });
+        }
+        active_topo
+            .players
+            .iter()
+            .map(|p| {
+                let t = self
+                    .last_sent
+                    .get(&p.origin)
+                    .copied()
+                    .unwrap_or_else(|| player_target(self.anchors.get(&p.origin).copied(), self.locked, v));
+                (p.name.clone(), t)
+            })
+            .collect()
     }
 
     fn send_players(&mut self, players: &[Coordinator], v: u8, force: bool) -> bool {
         if !self.locked && players.iter().any(|p| !self.anchors.contains_key(&p.origin)) {
-            self.capture_split(players, v);
+            let live = self.read_live_volumes(players, v);
+            self.store_split(v, &live, self.saved_split.is_empty() || has_split(&live, v));
         }
         let plan: Vec<(String, u8)> = players
             .iter()
@@ -312,16 +414,28 @@ impl WorkerState {
         all_ok
     }
 
-    fn apply_abs_vol(&mut self, v: u8, bridge: &Bridge) {
+    fn apply_abs_vol(&mut self, v: u8, prev_od: Option<u8>, bridge: &Bridge) {
         let Ok(topo) = self.ensure_topo(false) else {
             return;
         };
+        // if idle while unlocked and user tweaked rooms externally (AirPlay/Sonos app), capture new split before scaling
+        if !self.locked && self.last_vol_at.is_none_or(|t| t.elapsed() >= EXT_SPLIT_IDLE) {
+            let anchor_od = prev_od.or(self.last_od_vol).unwrap_or(v);
+            let live = self.read_live_volumes(&topo.players, anchor_od);
+            if externally_changed(&live, &self.last_sent) && anchor_od > 0 && anchor_od < 100 {
+                let save = self.saved_split.is_empty() || has_split(&live, anchor_od);
+                self.store_split(anchor_od, &live, save);
+                eprintln!("[orthoplay] external split detected o0={anchor_od} ({})", fmt_vols(&topo.players, &live));
+            }
+        }
         if !self.send_players(&topo.players, v, false)
             && let Ok(fresh) = self.ensure_topo(true)
         {
             bridge.set_status_cache(&fresh.coordinators);
             self.send_players(&fresh.players, v, true);
         }
+        self.last_od_vol = Some(v);
+        self.last_vol_at = Some(Instant::now());
     }
 
     fn apply_mute(&mut self, muted: bool, bridge: &Bridge) {
@@ -340,6 +454,39 @@ impl WorkerState {
             send(&self.agent, &fresh.coordinators);
         }
     }
+}
+
+fn externally_changed(live: &[(String, u8)], last_sent: &HashMap<String, u8>) -> bool {
+    !live.is_empty() && live.iter().any(|(orig, v)| last_sent.get(orig).copied() != Some(*v))
+}
+
+fn has_split(live: &[(String, u8)], od_vol: u8) -> bool {
+    live.iter().any(|(_, v)| *v != od_vol)
+}
+
+fn should_capture_split(
+    saved_empty: bool,
+    od_vol: u8,
+    live: &[(String, u8)],
+    last_sent: &HashMap<String, u8>,
+) -> bool {
+    od_vol > 0 && od_vol < 100 && (saved_empty || (externally_changed(live, last_sent) && has_split(live, od_vol)))
+}
+
+fn live_named(players: &[Coordinator], live: &[(String, u8)]) -> Vec<(String, u8)> {
+    players
+        .iter()
+        .zip(live.iter())
+        .map(|(p, (_, v))| (p.name.clone(), *v))
+        .collect()
+}
+
+fn fmt_named(items: &[(String, u8)]) -> String {
+    items.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join(" ")
+}
+
+fn fmt_vols(players: &[Coordinator], live: &[(String, u8)]) -> String {
+    fmt_named(&live_named(players, live))
 }
 
 pub fn player_target(anchor: Option<Anchor>, locked: bool, v: u8) -> u8 {
@@ -429,29 +576,20 @@ fn handle(mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
             Err(e) => write_err(&mut stream, "502 Bad Gateway", &e),
         },
         ("POST", "/sonos/sync") => match parse_vol(&body) {
-            Some(v) => {
-                bridge.enqueue_cmd(SyncCmd::Anchor(v));
-                write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"anchor":{v},"groups":{}}}"#, bridge.cached_count()))
-            }
+            Some(v) => write_cmd(&mut stream, v, bridge.run_cmd(SyncCmd::Anchor(v))),
             None => write_err(&mut stream, "400 Bad Request", "bad anchor"),
         },
         ("POST", "/sonos/lock") => match parse_vol(&body) {
-            Some(v) => {
-                bridge.enqueue_cmd(SyncCmd::Lock(v));
-                write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"locked":true,"volume":{v}}}"#))
-            }
+            Some(v) => write_cmd(&mut stream, v, bridge.run_cmd(SyncCmd::Lock(v))),
             None => write_err(&mut stream, "400 Bad Request", "bad volume"),
         },
         ("POST", "/sonos/unlock") => match parse_vol(&body) {
-            Some(v) => {
-                bridge.enqueue_cmd(SyncCmd::Unlock(v));
-                write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"locked":false,"volume":{v}}}"#))
-            }
+            Some(v) => write_cmd(&mut stream, v, bridge.run_cmd(SyncCmd::Unlock(v))),
             None => write_err(&mut stream, "400 Bad Request", "bad volume"),
         },
-        ("POST", "/sonos/volume") => match parse_vol(&body) {
-            Some(v) => {
-                bridge.enqueue_vol(v);
+        ("POST", "/sonos/volume") => match parse_vol_pair(&body) {
+            Some((v, prev)) => {
+                bridge.enqueue_vol(v, prev);
                 write_json(&mut stream, "200 OK", &format!(r#"{{"ok":true,"volume":{v},"groups":{}}}"#, bridge.cached_count()))
             }
             None => write_err(&mut stream, "400 Bad Request", "bad volume"),
@@ -482,6 +620,26 @@ fn write_json(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<()
 
 fn write_err(stream: &mut TcpStream, status: &str, msg: &str) -> io::Result<()> {
     write_json(stream, status, &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(msg)))
+}
+
+fn write_cmd(stream: &mut TcpStream, v: u8, res: Result<CmdResult, String>) -> io::Result<()> {
+    match res {
+        Ok(r) => {
+            let items: Vec<String> = r
+                .players
+                .iter()
+                .map(|(n, vol)| format!(r#"{{"name":"{}","volume":{vol}}}"#, json_escape(n)))
+                .collect();
+            let out = format!(
+                r#"{{"ok":true,"locked":{},"volume":{v},"groups":{},"players":[{}]}}"#,
+                r.locked,
+                r.groups,
+                items.join(",")
+            );
+            write_json(stream, "200 OK", &out)
+        }
+        Err(e) => write_err(stream, "502 Bad Gateway", &e),
+    }
 }
 
 fn write_dsp(stream: &mut TcpStream, res: Result<Vec<PlayerDsp>, String>) -> io::Result<()> {
@@ -692,6 +850,10 @@ fn set_group_mute(agent: &ureq::Agent, origin: &str, muted: bool) -> Result<(), 
     soap(agent, origin, PATH_GRC, SVC_GRC, "SetGroupMute", &inner).map(|_| ())
 }
 
+fn snapshot_group_volume(agent: &ureq::Agent, origin: &str) -> Result<(), String> {
+    soap(agent, origin, PATH_GRC, SVC_GRC, "SnapshotGroupVolume", "<InstanceID>0</InstanceID>").map(|_| ())
+}
+
 fn get_loudness(agent: &ureq::Agent, origin: &str) -> Result<bool, String> {
     let resp = soap(agent, origin, PATH_RC, SVC_RC, "GetLoudness", "<InstanceID>0</InstanceID><Channel>Master</Channel>")?;
     parse_xml_tag_u8(&resp, "CurrentLoudness")
@@ -788,6 +950,18 @@ fn normalize_origin(seed: &str) -> String {
     } else {
         format!("http://{host}:1400")
     }
+}
+
+pub fn parse_vol_pair(body: &str) -> Option<(u8, Option<u8>)> {
+    let s = body.trim();
+    if let Some(raw) = s.strip_prefix("v:") {
+        let raw = raw.trim();
+        if let Some((a, b)) = raw.split_once(':') {
+            return Some((a.trim().parse::<u8>().ok()?.min(100), b.trim().parse::<u8>().ok().map(|v| v.min(100))));
+        }
+        return raw.parse::<u8>().ok().map(|v| (v.min(100), None));
+    }
+    parse_vol(s).map(|v| (v, None))
 }
 
 pub fn parse_vol(body: &str) -> Option<u8> {
@@ -903,8 +1077,24 @@ mod tests {
         assert_eq!(parse_vol("35"), Some(35));
         assert_eq!(parse_vol("v:0"), Some(0));
         assert_eq!(parse_vol("v:120"), Some(100));
+        assert_eq!(parse_vol_pair("v:24:20"), Some((24, Some(20))));
+        assert_eq!(parse_vol_pair("v:24"), Some((24, None)));
         assert_eq!(parse_vol(r#"{"volume": 42}"#), Some(42));
         assert_eq!(parse_vol("nope"), None);
+
+        // split preservation invariants: never wipe saved split at v=0 or when unchanged
+        let last = HashMap::from([("a".into(), 16_u8), ("b".into(), 28_u8)]);
+        let same = vec![("a".into(), 16_u8), ("b".into(), 28_u8)];
+        let at_zero = vec![("a".into(), 0_u8), ("b".into(), 0_u8)];
+        let flat_at_od = vec![("a".into(), 22_u8), ("b".into(), 22_u8)];
+        let ext_split = vec![("a".into(), 12_u8), ("b".into(), 34_u8)];
+        let sonos_uniform_split = vec![("a".into(), 30_u8), ("b".into(), 30_u8)];
+        assert!(should_capture_split(true, 22, &same, &last));
+        assert!(!should_capture_split(false, 22, &same, &last));
+        assert!(!should_capture_split(false, 0, &at_zero, &last));
+        assert!(!should_capture_split(false, 22, &flat_at_od, &last));
+        assert!(should_capture_split(false, 22, &ext_split, &last));
+        assert!(should_capture_split(false, 22, &sonos_uniform_split, &last));
         assert_eq!(parse_bool("1"), Some(true));
         assert_eq!(parse_bool("0"), Some(false));
         assert_eq!(parse_bool("on"), Some(true));

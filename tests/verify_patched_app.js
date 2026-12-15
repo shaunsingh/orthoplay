@@ -471,10 +471,18 @@ globalThis.svgUtils = function () {
   assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/unlock" && fetched[fetched.length - 1].body === "35", "unlocking posts /sonos/unlock with current vol");
   inflight.shift()();
 
+  // dragStart attaches pre-drag OD-11 anchor (v:<next>:<start>) for external AirPlay split detection
+  wheel.volume = 35;
+  wheel.dragStart({ clientX: 280, clientY: 160 });
+  wheel.change_volume(3);
+  wheel.dragEnd();
+  assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/volume" && fetched[fetched.length - 1].body === "v:38:35", "drag attaches pre-drag anchor: " + fetched[fetched.length - 1].body);
+  inflight.shift()();
+
   wheel._volhit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.enabled === false && syncEvents[syncEvents.length - 1] === false, "second tap returns to OD-11 only");
   assert(wheel._syncbtn.style.display === "none", "hides sync button when +all disabled");
-  assert(wheel._voltext.elm.textContent === "35" && wheel._voltext.elm.children.indexOf(wheel._allspan) === -1, "volume text drops +all tspan when unsynced");
+  assert(wheel._voltext.elm.textContent === "38" && wheel._voltext.elm.children.indexOf(wheel._allspan) === -1, "volume text drops +all tspan when unsynced");
   delete globalThis.fetch;
 
   print("PASS: testOrthoremoteGuards");
