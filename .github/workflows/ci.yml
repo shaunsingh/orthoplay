@@ -35,7 +35,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
       - name: Test
-        run: cargo test --release
+        run: |
+          cargo test --release
+          node --test tests/bridge.cjs
       - name: Diff and verify site
         run: |
           cargo run --release -- diff

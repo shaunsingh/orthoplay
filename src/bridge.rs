@@ -1,8 +1,12 @@
+mod http;
 mod volume;
+
+pub use http::{parse_bool, parse_vol, parse_vol_pair};
 use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
+use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
-use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::io;
+use std::net::{TcpListener, UdpSocket};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,7 +29,7 @@ const PATH_ZGT: &str = "/ZoneGroupTopology/Control";
 const PATH_GRC: &str = "/MediaRenderer/GroupRenderingControl/Control";
 const PATH_RC: &str = "/MediaRenderer/RenderingControl/Control";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Coordinator {
     pub name: String,
     pub origin: String,
@@ -43,10 +47,11 @@ pub struct Anchor {
     pub s0: u8,
 }
 
+#[derive(Serialize)]
 struct PlayerDsp {
     name: String,
-    loudness: bool,
-    trueplay: bool,
+    loudness: Option<bool>,
+    trueplay: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -215,13 +220,13 @@ impl Bridge {
                     }
                     None => {}
                 }
-                let loudness = get_loudness(&self.agent, &p.origin);
-                let trueplay = get_trueplay(&self.agent, &p.origin);
-                // Some models only implement one of the controls.
-                (loudness.is_ok() || trueplay.is_ok()).then(|| PlayerDsp {
+                // Some models only report one of the controls.
+                let loudness = get_loudness(&self.agent, &p.origin).ok();
+                let trueplay = get_trueplay(&self.agent, &p.origin).ok();
+                (loudness.is_some() || trueplay.is_some()).then(|| PlayerDsp {
                     name: p.name.clone(),
-                    loudness: loudness.unwrap_or(false),
-                    trueplay: trueplay.unwrap_or(false),
+                    loudness,
+                    trueplay,
                 })
             })
             .collect();
@@ -298,6 +303,7 @@ pub fn map_anchored_volume(o0: u8, s0: u8, v: u8) -> u8 {
 
 pub fn serve_bridge(bind: &str, seed: Option<String>) -> io::Result<()> {
     let listener = TcpListener::bind(bind)?;
+    let bind = listener.local_addr()?;
     let bridge = Arc::new(Bridge::new(seed));
     match bridge.discover() {
         Ok(topo) => {
@@ -317,227 +323,10 @@ pub fn serve_bridge(bind: &str, seed: Option<String>) -> io::Result<()> {
         let Ok(stream) = stream else { continue };
         let b = Arc::clone(&bridge);
         thread::spawn(move || {
-            let _ = handle(stream, &b);
+            let _ = http::handle(stream, &b);
         });
     }
     Ok(())
-}
-
-fn handle(mut stream: TcpStream, bridge: &Bridge) -> io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let Some((method, path, body)) = read_http(&mut stream)? else {
-        return Ok(());
-    };
-    if method == "OPTIONS" {
-        return write_resp(&mut stream, "204 No Content", "text/plain", b"");
-    }
-
-    let clean = path.split('?').next().unwrap_or("/");
-    match (method.as_str(), clean) {
-        ("GET", "/sonos/status") => match bridge.discover() {
-            Ok(topo) => {
-                let items: Vec<String> = topo
-                    .coordinators
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            r#"{{"name":"{}","origin":"{}"}}"#,
-                            json_escape(&c.name),
-                            json_escape(&c.origin)
-                        )
-                    })
-                    .collect();
-                write_json(
-                    &mut stream,
-                    "200 OK",
-                    &format!(r#"{{"ok":true,"coordinators":[{}]}}"#, items.join(",")),
-                )
-            }
-            Err(e) => write_err(&mut stream, "502 Bad Gateway", &e),
-        },
-        ("POST", "/sonos/sync") => match parse_vol(&body) {
-            Some(v) => write_cmd(&mut stream, v, bridge.run_cmd(SyncCmd::Anchor(v))),
-            None => write_err(&mut stream, "400 Bad Request", "bad anchor"),
-        },
-        ("POST", "/sonos/lock") => match parse_vol(&body) {
-            Some(v) => write_cmd(&mut stream, v, bridge.run_cmd(SyncCmd::Lock(v))),
-            None => write_err(&mut stream, "400 Bad Request", "bad volume"),
-        },
-        ("POST", "/sonos/unlock") => match parse_vol(&body) {
-            Some(v) => write_cmd(&mut stream, v, bridge.run_cmd(SyncCmd::Unlock(v))),
-            None => write_err(&mut stream, "400 Bad Request", "bad volume"),
-        },
-        ("POST", "/sonos/volume") => match parse_vol_pair(&body) {
-            Some((v, prev)) => {
-                bridge.enqueue_vol(v, prev);
-                write_json(
-                    &mut stream,
-                    "200 OK",
-                    &format!(
-                        r#"{{"ok":true,"volume":{v},"groups":{}}}"#,
-                        bridge.cached_count()
-                    ),
-                )
-            }
-            None => write_err(&mut stream, "400 Bad Request", "bad volume"),
-        },
-        ("POST", "/sonos/mute") => match parse_bool(&body) {
-            Some(muted) => {
-                bridge.enqueue_mute(muted);
-                write_json(
-                    &mut stream,
-                    "200 OK",
-                    &format!(
-                        r#"{{"ok":true,"muted":{muted},"groups":{}}}"#,
-                        bridge.cached_count()
-                    ),
-                )
-            }
-            None => write_err(&mut stream, "400 Bad Request", "bad mute"),
-        },
-        ("GET", "/sonos/dsp") => write_dsp(&mut stream, bridge.dsp(None)),
-        ("POST", "/sonos/loudness") => match parse_bool(&body) {
-            Some(on) => write_dsp(&mut stream, bridge.dsp(Some(DspOp::Loudness(on)))),
-            None => write_err(&mut stream, "400 Bad Request", "bad loudness"),
-        },
-        ("POST", "/sonos/trueplay") => match parse_bool(&body) {
-            Some(on) => write_dsp(&mut stream, bridge.dsp(Some(DspOp::Trueplay(on)))),
-            None => write_err(&mut stream, "400 Bad Request", "bad trueplay"),
-        },
-        _ => write_err(&mut stream, "404 Not Found", "not found"),
-    }
-}
-
-fn write_json(stream: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
-    write_resp(stream, status, "application/json", body.as_bytes())
-}
-
-fn write_err(stream: &mut TcpStream, status: &str, msg: &str) -> io::Result<()> {
-    write_json(
-        stream,
-        status,
-        &format!(r#"{{"ok":false,"error":"{}"}}"#, json_escape(msg)),
-    )
-}
-
-fn write_cmd(stream: &mut TcpStream, v: u8, res: Result<CmdResult, String>) -> io::Result<()> {
-    match res {
-        Ok(r) => {
-            let items: Vec<String> = r
-                .players
-                .iter()
-                .map(|(n, vol)| format!(r#"{{"name":"{}","volume":{vol}}}"#, json_escape(n)))
-                .collect();
-            let out = format!(
-                r#"{{"ok":true,"locked":{},"volume":{v},"groups":{},"players":[{}]}}"#,
-                r.locked,
-                r.groups,
-                items.join(",")
-            );
-            write_json(stream, "200 OK", &out)
-        }
-        Err(e) => write_err(stream, "502 Bad Gateway", &e),
-    }
-}
-
-fn write_dsp(stream: &mut TcpStream, res: Result<Vec<PlayerDsp>, String>) -> io::Result<()> {
-    match res {
-        Ok(players) => {
-            let total = players.len();
-            let loud_on = players.iter().filter(|p| p.loudness).count();
-            let tp_on = players.iter().filter(|p| p.trueplay).count();
-            let items: Vec<String> = players
-                .iter()
-                .map(|p| {
-                    format!(
-                        r#"{{"name":"{}","loudness":{},"trueplay":{}}}"#,
-                        json_escape(&p.name),
-                        p.loudness,
-                        p.trueplay
-                    )
-                })
-                .collect();
-            let out = format!(
-                r#"{{"ok":true,"loudness":{{"on":{loud_on},"total":{total}}},"trueplay":{{"on":{tp_on},"total":{total}}},"players":[{}]}}"#,
-                items.join(",")
-            );
-            write_json(stream, "200 OK", &out)
-        }
-        Err(e) => write_err(stream, "502 Bad Gateway", &e),
-    }
-}
-
-fn read_http(stream: &mut TcpStream) -> io::Result<Option<(String, String, String)>> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0_u8; 2048];
-    let header_end = loop {
-        let n = stream.read(&mut chunk)?;
-        if n == 0 {
-            return Ok(None);
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        if buf.len() > 16384 {
-            return Ok(None);
-        }
-    };
-
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head.lines();
-    let mut first = lines.next().unwrap_or_default().split_whitespace();
-    let method = first.next().unwrap_or("GET").to_owned();
-    let path = first.next().unwrap_or("/").to_owned();
-
-    let content_len = lines
-        .find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            k.eq_ignore_ascii_case("content-length")
-                .then(|| v.trim().parse::<usize>().ok())
-                .flatten()
-        })
-        .unwrap_or(0)
-        .min(4096);
-
-    let body_start = header_end + 4;
-    while buf.len() < body_start + content_len {
-        let n = stream.read(&mut chunk)?;
-        if n == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-    let body_end = (body_start + content_len).min(buf.len());
-    Ok(Some((
-        method,
-        path,
-        String::from_utf8_lossy(&buf[body_start..body_end]).into_owned(),
-    )))
-}
-
-fn write_resp(
-    stream: &mut TcpStream,
-    status: &str,
-    content_type: &str,
-    body: &[u8],
-) -> io::Result<()> {
-    let hdr = format!(
-        "HTTP/1.1 {status}\r\n\
-         Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type\r\n\
-         Access-Control-Allow-Private-Network: true\r\n\
-         Access-Control-Max-Age: 86400\r\n\
-         Cache-Control: no-store\r\n\
-         Connection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(hdr.as_bytes())?;
-    stream.write_all(body)?;
-    stream.flush()
 }
 
 fn discover_topology(
@@ -818,60 +607,6 @@ fn normalize_origin(seed: &str) -> String {
     }
 }
 
-pub fn parse_vol_pair(body: &str) -> Option<(u8, Option<u8>)> {
-    let s = body.trim();
-    if let Some(raw) = s.strip_prefix("v:") {
-        let raw = raw.trim();
-        if let Some((a, b)) = raw.split_once(':') {
-            return Some((
-                a.trim().parse::<u8>().ok()?.min(100),
-                b.trim().parse::<u8>().ok().map(|v| v.min(100)),
-            ));
-        }
-        return raw.parse::<u8>().ok().map(|v| (v.min(100), None));
-    }
-    parse_vol(s).map(|v| (v, None))
-}
-
-pub fn parse_vol(body: &str) -> Option<u8> {
-    let s = body.trim();
-    let raw = s.strip_prefix("v:").map_or(s, str::trim);
-    if let Ok(v) = raw.parse::<u8>() {
-        return Some(v.min(100));
-    }
-    let idx = s.find("volume").or_else(|| s.find("anchor"))?;
-    let tail = s[idx..].split_once(':')?.1.trim();
-    let end = tail
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(tail.len());
-    tail[..end].parse::<u8>().ok().map(|v| v.min(100))
-}
-
-pub fn parse_bool(body: &str) -> Option<bool> {
-    let s = body.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "1" | "true" | "on" => Some(true),
-        "0" | "false" | "off" => Some(false),
-        _ if s.contains("true") => Some(true),
-        _ if s.contains("false") => Some(false),
-        _ => None,
-    }
-}
-
-fn json_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str(r#"\""#),
-            '\\' => out.push_str(r"\\"),
-            '\n' => out.push_str(r"\n"),
-            '\r' => out.push_str(r"\r"),
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,6 +700,8 @@ mod tests {
         assert_eq!(parse_bool("off"), Some(false));
         assert_eq!(parse_bool(r#"{"muted":true}"#), Some(true));
         assert_eq!(parse_bool("wat"), None);
+        assert_eq!(parse_bool("trueplay"), None);
+        assert_eq!(parse_bool(r#"{"trueplay":false}"#), Some(false));
     }
 
     #[test]
