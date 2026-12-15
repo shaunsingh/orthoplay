@@ -11,11 +11,16 @@ function makeEl(tag) {
     tagName: String(tag || "DIV").toUpperCase(),
     nodeName: String(tag || "DIV").toUpperCase(),
     nodeType: 1,
-    style: {},
+    style: { setProperty(name, value) { this[name] = value; } },
     children: children,
     childNodes: children,
     className: "",
-    textContent: "",
+    get textContent() { return children.map(child => child.textContent).join(""); },
+    set textContent(value) {
+      for (const child of children) child.parentNode = null;
+      children.length = 0;
+      if (value) this.appendChild({ nodeType: 3, textContent: String(value) });
+    },
     innerHTML: "",
     clientWidth: 320,
     clientHeight: 320,
@@ -157,7 +162,10 @@ Object.defineProperty(globalThis, "navigator", {
 globalThis.innerWidth = 1280;
 globalThis.innerHeight = 800;
 globalThis.scrollY = 0;
+globalThis.scrollX = 0;
+globalThis.requestAnimationFrame = () => 1;
 globalThis.scrollTo = function () {};
+const scheduleTask = globalThis.setTimeout;
 globalThis.setTimeout = function () { return 1; };
 globalThis.clearTimeout = function () {};
 globalThis.setInterval = function () { return 1; };
@@ -316,6 +324,9 @@ globalThis.svgUtils = function () {
   assert($(prev.__node__).hasClass("inactive"), "restricted disables Prev");
   prev.click();
   assert(actions.length === 0, "restricted click ignored");
+  $.dispatchEvent("source-changed", spotify, false);
+  next.click();
+  assert(actions.join(",") === "seek:0.550", "episode seek recovers when the restriction clears");
 
   $.dispatchEvent("source-changed", linein, false);
   assert($(prev.__node__).hasClass("inactive") && $(next.__node__).hasClass("inactive"), "Line-in disables Prev/Next");
@@ -380,7 +391,8 @@ globalThis.svgUtils = function () {
   print("PASS: testLiveSocketAndResponderFrames");
 })();
 
-(function testOrthoremoteGuards() {
+(async function run() {
+await (async function testOrthoremoteGuards() {
   var sentVol = [];
   globalThis.client = {
     group_change_volume: function (d) { sentVol.push(d); },
@@ -414,18 +426,17 @@ globalThis.svgUtils = function () {
   sentVol = [];
   var fetched = [];
   var inflight = [];
-  globalThis.fetch = function (url, opts) {
-    fetched.push({ url: url, body: opts && opts.body });
-    var onThen = [], onCatch = [];
-    var p = {
-      then: function (fn) { onThen.push(fn); return p; },
-      catch: function (fn) { onCatch.push(fn); return p; },
-    };
-    inflight.push(function () {
-      for (var k = 0; k < onThen.length; k++) onThen[k]({ ok: true });
-    });
-    return p;
-  };
+  globalThis.fetch = (url, options) => new Promise(resolve => {
+    fetched.push({ url, body: options.body });
+    inflight.push(resolve);
+  });
+  async function respond(locked = false, ok = true) {
+    const resolve = inflight.shift();
+    assert(resolve, "expected a pending bridge request");
+    resolve({ ok, json: async () => ({ ok, locked }) });
+    // Resume on the next task, after fetch and all chained microtasks.
+    await new Promise(done => scheduleTask(done, 0));
+  }
   wheel.dragStart({ clientX: 280, clientY: 160 });
   wheel.change_by(2); // leading send
   wheel.change_by(3); // queued
@@ -440,16 +451,16 @@ globalThis.svgUtils = function () {
   wheel.volume = 30;
   wheel._volhit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.enabled === true && syncEvents[syncEvents.length - 1] === true, "tapping volume number enables sonos sync");
-  assert(wheel._voltext.elm.textContent === "30", "volume number stays pure plain 30: " + wheel._voltext.elm.textContent);
+  assert(wheel._voltext.elm.textContent === "30 +all", "only one sync label accompanies the volume");
   assert(wheel._allspan && wheel._allspan.textContent === " +all" && wheel._allspan.getAttribute("fill") === "#ff5000" && wheel._voltext.elm.children.indexOf(wheel._allspan) !== -1, "+all tspan renders in KO-II orange #ff5000");
   assert(fetched.length === 1 && fetched[0].url === "http://192.0.2.50:8089/sonos/sync" && fetched[0].body === "30", "enabling sync posts anchor volume to /sonos/sync");
   // rapid volume ticks while /sonos/sync is in flight must serialize & conflate to latest target
   wheel.change_volume(2);
   wheel.change_volume(3);
   assert(fetched.length === 1, "single-flight gate holds /sonos/volume until /sonos/sync resolves");
-  inflight.shift()();
+  await respond();
   assert(fetched.length === 2 && fetched[1].url === "http://192.0.2.50:8089/sonos/volume" && fetched[1].body === "v:35", "conflates in-flight volume changes to latest target v:35");
-  inflight.shift()();
+  await respond();
 
   // sync button: landscape bottom-left vs portrait top-right, #000 sync -> /sonos/lock -> KO-II orange sync (.synced) -> /sonos/unlock
   assert(wheel._syncbtn && wheel._synchit, "sync button & hit rect mounted");
@@ -464,12 +475,12 @@ globalThis.svgUtils = function () {
   wheel._synchit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.locked === true && wheel._syncbtn.textContent === "sync" && $(wheel._syncbtn).hasClass("synced"), "tapping locks exact volume & lights sync in KO-II orange");
   assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/lock" && fetched[fetched.length - 1].body === "35", "locking posts /sonos/lock with current vol");
-  inflight.shift()();
+  await respond(true);
 
   wheel._synchit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.locked === false && wheel._syncbtn.textContent === "sync" && !$(wheel._syncbtn).hasClass("synced"), "tapping again restores split & clears .synced class");
   assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/unlock" && fetched[fetched.length - 1].body === "35", "unlocking posts /sonos/unlock with current vol");
-  inflight.shift()();
+  await respond();
 
   // dragStart attaches pre-drag OD-11 anchor (v:<next>:<start>) for external AirPlay split detection
   wheel.volume = 35;
@@ -477,11 +488,27 @@ globalThis.svgUtils = function () {
   wheel.change_volume(3);
   wheel.dragEnd();
   assert(fetched[fetched.length - 1].url === "http://192.0.2.50:8089/sonos/volume" && fetched[fetched.length - 1].body === "v:38:35", "drag attaches pre-drag anchor: " + fetched[fetched.length - 1].body);
-  inflight.shift()();
+  await respond();
+  assert(!inflight.length, "releasing the wheel does not repeat the final Sonos write");
+
+  const sonos = window.orthoplay_sonos;
+  sonos.toggleLock(38);
+  sonos.toggleLock(38);
+  await respond(true);
+  assert(!sonos.locked && fetched.at(-1).url.endsWith("/unlock"), "old lock reply cannot overwrite a newer unlock");
+  await respond(false, false);
+  assert(sonos.locked, "failed unlock restores the last confirmed state");
+  sonos.toggleLock(38);
 
   wheel._volhit.onclick({ stopPropagation: function () {} });
   assert(window.orthoplay_sonos.enabled === false && syncEvents[syncEvents.length - 1] === false, "second tap returns to OD-11 only");
   assert(wheel._syncbtn.style.display === "none", "hides sync button when +all disabled");
+  sonos.toggle(38);
+  await respond(true);
+  assert(!sonos.locked, "late reply cannot change a new session");
+  sonos.setVolume(44, 38);
+  await respond(false, false);
+  assert(!sonos.enabled && !inflight.length, "failed sync discards unanchored volume updates");
   assert(wheel._voltext.elm.textContent === "38" && wheel._voltext.elm.children.indexOf(wheel._allspan) === -1, "volume text drops +all tspan when unsynced");
   delete globalThis.fetch;
 
@@ -503,7 +530,8 @@ globalThis.svgUtils = function () {
       prev: { click: function () { calls.push("prev"); } },
       next: { click: function () { calls.push("next"); } },
       source: { toggle: function () { calls.push("src"); } },
-      toolbar: { toggleFitView: function () { calls.push("fit"); } },
+      orthoremote: { step: delta => client.group_change_volume(delta) },
+      toolbar: { toggleFitView: () => calls.push("fit"), toggleMute: () => calls.push("mute:true") },
       drawer: {
         current: 1,
         showOrCloseColors: function () { calls.push("color"); },
@@ -545,6 +573,7 @@ globalThis.svgUtils = function () {
   fire(27);
   fire(32, { target: { tagName: "INPUT" } });
   fire(70, { metaKey: true });
+  fire(32, { target: { tagName: "DIV", isContentEditable: true } });
   fire(67, { ctrlKey: true });
   fire(49, { altKey: true });
 
@@ -908,7 +937,6 @@ globalThis.svgUtils = function () {
     is_phonegap: false,
     showLobby: function () {},
     connection_manager: {
-      bindEvent: function () {},
       isConnected: function () { return true; },
       groups: {},
       active_speaker: null,
@@ -916,8 +944,18 @@ globalThis.svgUtils = function () {
     },
   };
   globalThis.orthoplay = fakeRoot;
+  const events = fakeRoot.connection_manager;
+  addEventHandling(events);
+  const speaker = {};
+  addEventHandling(speaker);
   var player = new Orthoplay.Player(fakeRoot);
   player.html();
+  events.triggerEvent("speakerConnected", speaker);
+  speaker.triggerEvent("groupJoined");
+  assert(player.connected, "player activates after joining the speaker group");
+  events.triggerEvent("speakerDisconnected");
+  speaker.triggerEvent("groupJoined");
+  assert(!player.connected, "a detached speaker cannot reactivate the player");
 
   assert(player.play && player.source && player.prev && player.next && player.color && player.eq, "Player binds all widget refs");
   assert(!player._cloudinput && !player._upgrade_available_sheet && !player._cookierow, "dead Player cloud widgets stripped");
@@ -941,6 +979,13 @@ globalThis.svgUtils = function () {
   handlers.nexttrack();
   handlers.seekto({ seekTime: 100 });
   assert(rpcCalls.join(",") === "stop,play,prev,next,seek:0.50", "mediaSession actions dispatch RPCs: " + rpcCalls.join(","));
+  rpcCalls.length = 0;
+  handlers.seekforward({ seekOffset: 30 });
+  handlers.seekbackward({ seekOffset: 90 });
+  $.dispatchEvent("source-changed", spotify, true);
+  handlers.seekto({ seekTime: 42 });
+  handlers.seekforward();
+  assert(rpcCalls.join(",") === "seek:0.40,seek:0.00", "media seek uses offsets, clamps and respects restrictions");
 
   $.dispatchEvent("playing", false);
   assert(document.title === "orthoplay" && msObj.playbackState === "paused", "stopping resets title & marks paused");
@@ -948,7 +993,7 @@ globalThis.svgUtils = function () {
   print("PASS: testPlayerNativeMediaSessionAndTitle");
 })();
 
-(function testFadeMuteAndSonosDspInfo() {
+await (async function testFadeMuteAndSonosDspInfo() {
   // 1. smooth OD-11 mute fade-out & fade-in
   var origSetInt = globalThis.setInterval, origClrInt = globalThis.clearInterval;
   var activeFn = null;
@@ -973,6 +1018,12 @@ globalThis.svgUtils = function () {
   var sumIn = deltas.reduce(function (a, b) { return a + b; }, 0);
   assert(mutes.join(",") === "aa:bb:cc:false", "hard unmute fires at 0 before fade-in: " + mutes);
   assert(deltas.length >= 5 && deltas.every(function (d) { return d > 0; }) && sumIn === 32, "fade-in ramps smoothly via group_change_volume deltas summing to +32: " + deltas);
+  deltas = []; mutes = [];
+  orthoplay_fadeMute.apply([sp], true, 32);
+  activeFn();
+  orthoplay_fadeMute.apply([sp], false, 32);
+  while (activeFn) activeFn();
+  assert(deltas.reduce((a, b) => a + b, 0) === 0 && mutes.join() === "aa:bb:cc:false", "reversing a fade restores the original level without hard muting");
   globalThis.setInterval = origSetInt;
   globalThis.clearInterval = origClrInt;
 
@@ -983,47 +1034,42 @@ globalThis.svgUtils = function () {
     dspCalls.push({ url: url, body: opts && opts.body });
     if (url.indexOf("/sonos/loudness") !== -1) dspState.loudness.on = opts.body === "1" ? 3 : 0;
     if (url.indexOf("/sonos/trueplay") !== -1) dspState.trueplay.on = opts.body === "1" ? 3 : 0;
-    var snap = JSON.parse(JSON.stringify(dspState));
-    var p = {
-      then: function (fn) {
-        var out = fn({ ok: true, json: function () { return snap; } });
-        return {
-          catch: function () { return this; },
-          then: function (fn2) { fn2(out); return this; },
-        };
-      },
-      catch: function () { return p; },
-    };
-    return p;
+    return Promise.resolve({ ok: true, json: async () => dspState });
   };
-  var info = new Orthoplay.Player.Groups.Configurator.Info({ speaker: sp });
-  info.html();
-  window.orthoplay_sonos.setUrl("");
+  const info = new Orthoplay.Player.Groups.Configurator.Info({ speaker: sp });
+  const table = info.html();
+  const [loud, tp] = table.children.slice(-2);
+  const value = row => row.children[1];
+  const text = row => value(row).childNodes.at(-1).textContent.trim();
+  const click = row => value(row).onclick({ stopPropagation() {} });
+  orthoplay_sonos.setUrl("");
   info.updateView(sp);
-  assert($(info._sonos_loud_row).hasClass("hidden") && $(info._sonos_tp_row).hasClass("hidden"), "sonos rows hidden without bridge url");
-
-  function txtOf(w) {
-    var c = w.elm.childNodes;
-    return (c.length ? c[c.length - 1].textContent : w.elm.textContent).trim();
-  }
-  window.orthoplay_sonos.setUrl("http://192.0.2.50:8089");
-  assert(!$(info._sonos_loud_row).hasClass("hidden") && !$(info._sonos_tp_row).hasClass("hidden"), "sonos rows reveal when bridge url set");
-  assert(txtOf(info._sonos_loud) === "on", "loudness shows on: " + txtOf(info._sonos_loud));
-  assert(txtOf(info._sonos_tp) === "on (2/3)", "mixed trueplay shows on (2/3): " + txtOf(info._sonos_tp));
-
-  info._sonos_tp.elm.onclick({ stopPropagation: function () {} });
-  assert(dspCalls.some(function (c) { return c.url === "http://192.0.2.50:8089/sonos/trueplay" && c.body === "0"; }), "tapping mixed trueplay toggles all off");
-  assert(txtOf(info._sonos_tp) === "off", "trueplay updates to off");
-  info._sonos_tp.elm.onclick({ stopPropagation: function () {} });
-  assert(dspCalls.some(function (c) { return c.url === "http://192.0.2.50:8089/sonos/trueplay" && c.body === "1"; }), "second tap turns trueplay all on");
-  assert(txtOf(info._sonos_tp) === "on", "trueplay updates to on");
-
-  info._sonos_loud.elm.onclick({ stopPropagation: function () {} });
-  assert(dspCalls.some(function (c) { return c.url === "http://192.0.2.50:8089/sonos/loudness" && c.body === "0"; }), "tapping loudness toggles off");
-  assert(txtOf(info._sonos_loud) === "off", "loudness updates to off");
+  assert($(loud).hasClass("hidden") && $(tp).hasClass("hidden"), "effects hidden without a bridge");
+  const extras = makeEl("div");
+  $(extras).addClass("hidden");
+  const panel = new Orthoplay.Player.Groups.Configurator.Info({ speaker: sp, _extras: extras });
+  const [loudRow, tpRow] = panel.html().children.slice(-2);
+  orthoplay_sonos.setUrl("192.0.2.50:8089/");
+  const before = dspCalls.length;
+  $.dispatchEvent("dev-telemetry");
+  assert(dspCalls.length === before, "OD-11 telemetry does not query every Sonos player");
+  await panel.refreshSonos();
+  assert(text(loudRow) === "on" && text(tpRow) === "on (2/3)", "mixed DSP counts");
+  await click(tpRow);
+  assert(dspCalls.at(-1).url === "http://192.0.2.50:8089/sonos/trueplay" && text(tpRow) === "off", "mixed trueplay toggles all off");
+  await click(tpRow);
+  assert(text(tpRow) === "on", "trueplay toggles all on");
+  await click(loudRow);
+  assert(dspCalls.at(-1).url.endsWith("/loudness") && text(loudRow) === "off", "loudness toggles off");
+  dspState.trueplay = { on: 0, total: 0 };
+  await panel.refreshSonos();
+  await click(tpRow);
+  assert(text(tpRow) === "-" && dspCalls.at(-1).url.endsWith("/dsp"), "skip unavailable controls");
   delete globalThis.fetch;
 
   print("PASS: testFadeMuteAndSonosDspInfo");
 })();
 
 print("\nALL PATCHED ORTHOPLAY VERIFICATION TESTS PASSED!");
+return true;
+})().catch(error => print(`${error}\n${error.stack}`));

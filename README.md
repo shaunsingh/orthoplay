@@ -2,7 +2,7 @@
 
 orthoplay patcher for http://orthoplay.nyoom.engineering
 
-`orthoplay fetch` fetches assets from upstream orthoplay
+Build a static site in `dist/` from the pinned Orthoplay bundle. Edit the JavaScript and CSS in `src/web/` and the upstream match rules in `src/patches.rs`. Rust embeds the patches at compile time.
 
 ## changes
 
@@ -35,11 +35,26 @@ orthoplay patcher for http://orthoplay.nyoom.engineering
 
 ```bash
 cargo run --release -- fetch
-cargo run --release -- build
 cargo run --release -- diff
+cargo test --release
 cargo run --release -- verify
-cargo run --release -- serve --bind 127.0.0.1:8080
+cargo run --release -- serve
+```
+
+Open `http://127.0.0.1:8080/` to discover `OD-11.local`, or add `?ip=192.168.1.50` to connect directly. For static output only, run `cargo run --release -- build`.
+
+Use `fetch` to populate `upstream/` and `diff` to inspect patch boundaries. With the assets cached, you can build and verify offline. For `verify`, install Node.js or use the JavaScriptCore shell on macOS. The runtime tests in `tests/verify_patched_app.js` exercise the built bundle with simulated speakers.
+
+For a loopback test of the release bridge with two simulated Sonos rooms, run `node --test tests/bridge.cjs` with Node.js 22 or later.
+
+## Sonos bridge
+
+In a second terminal on the same trusted LAN as the speakers, run:
+
+```bash
 cargo run --release -- bridge --bind 0.0.0.0:8089
 ```
 
-open `http://127.0.0.1:8080/` (auto-discovers `OD-11.local` or pass `?ip=<speaker-ip>`)
+If multicast discovery is unavailable, append `--sonos 192.168.1.60` with the address of one Sonos player. Open `http://127.0.0.1:8080/?sonos=192.168.1.10:8089` with the **bridge host's** address, or tap the volume readout and enter it when prompted. The bridge accepts cross-origin requests without authentication. Restrict access to trusted clients.
+
+Tap the volume readout for `+all`, then `sync` to match levels or restore the room split. The split is kept in memory until you restart the bridge. Volume and mute requests acknowledge queueing. Lock and unlock wait for speaker responses and can partially apply if a room stops responding.

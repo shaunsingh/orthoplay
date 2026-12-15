@@ -4,6 +4,8 @@ use std::fmt;
 pub enum MatchRule {
     ExactOnce,
     ExactCount(usize),
+    /// Replace one block up to (but not including) the following marker.
+    Until(&'static str),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +37,10 @@ pub enum PatchError {
     EmptyTarget {
         id: &'static str,
     },
+    MissingEnd {
+        id: &'static str,
+        marker: &'static str,
+    },
     MatchCountMismatch {
         id: &'static str,
         expected: usize,
@@ -52,11 +58,17 @@ impl fmt::Display for PatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyTarget { id } => write!(f, "patch '{id}' has empty target"),
+            Self::MissingEnd { id, marker } => {
+                write!(f, "patch '{id}' missing end marker {marker:?}")
+            }
             Self::MatchCountMismatch {
                 id,
                 expected,
                 actual,
-            } => write!(f, "patch '{id}' expected {expected} match(es), found {actual}"),
+            } => write!(
+                f,
+                "patch '{id}' expected {expected} match(es), found {actual}"
+            ),
             Self::OverlappingSpans {
                 first_id,
                 first_end,
@@ -118,19 +130,25 @@ fn resolve_spans(input: &str, patches: &[Patch]) -> Result<Vec<ResolvedSpan>, Pa
             return Err(PatchError::EmptyTarget { id: p.id });
         }
         let expected = match p.rule {
-            MatchRule::ExactOnce => 1,
+            MatchRule::ExactOnce | MatchRule::Until(_) => 1,
             MatchRule::ExactCount(n) => n,
         };
-        let mut found = 0usize;
+        let before = spans.len();
         for (start, matched) in input.match_indices(p.target) {
+            let mut end = start + matched.len();
+            if let MatchRule::Until(marker) = p.rule {
+                end += input[end..]
+                    .find(marker)
+                    .ok_or(PatchError::MissingEnd { id: p.id, marker })?;
+            }
             spans.push(ResolvedSpan {
                 patch_id: p.id,
                 start,
-                end: start + matched.len(),
+                end,
                 replacement: p.replacement,
             });
-            found += 1;
         }
+        let found = spans.len() - before;
         if found != expected {
             return Err(PatchError::MatchCountMismatch {
                 id: p.id,
