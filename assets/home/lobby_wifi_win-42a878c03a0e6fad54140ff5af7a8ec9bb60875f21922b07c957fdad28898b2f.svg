@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" id="lobby-wifi-win" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 720 500" width="720" height="500" preserveAspectRatio="xMinYMin meet" xml:space="preserve">
+  <path fill="#0D0D0D" stroke="#333333" stroke-width="0.6078" stroke-miterlimit="10" d="M603,97.475
+	c0-8.274-6.708-14.982-14.982-14.982H15.982C7.708,82.493,1,89.2,1,97.475V500h602V97.475z"/>
+<radialGradient id="SVGWFWIN_1_" cx="302" cy="473.0589" r="213.69" gradientUnits="userSpaceOnUse">
+	<stop  offset="0" style="stop-color:#A6A6A6"/>
+	<stop  offset="0.6451" style="stop-color:#9F9F9F"/>
+	<stop  offset="1" style="stop-color:#999999"/>
+</radialGradient>
+<rect x="1" y="446.118" fill="url(#SVGWFWIN_1_)" width="602" height="53.882"/>
+<linearGradient id="SVGWFWIN_2_" gradientUnits="userSpaceOnUse" x1="453.1443" y1="372.1558" x2="255.385" y2="65.0297">
+	<stop  offset="0" style="stop-color:#000000"/>
+	<stop  offset="1" style="stop-color:#4C4E4F"/>
+</linearGradient>
+<path fill="url(#SVGWFWIN_2_)" d="M171.206,446.118H603V97.475c0-8.274-6.708-14.982-14.982-14.982H380.397
+	C351.733,130.732,245.694,309.957,171.206,446.118z"/>
+<g>
+	<rect x="32" y="111" fill="#CCCCCC" width="541.125" height="306"/>
+	<g>
+		<rect x="666.73" y="412.002" fill="#FFFFFF" width="3.07" height="4.433"/>
+		<rect x="671.605" y="409.134" fill="#FFFFFF" width="3.07" height="7.301"/>
+		<rect x="676.48" y="406.267" fill="#FFFFFF" width="3.07" height="10.169"/>
+		<rect x="681.355" y="403.399" fill="#FFFFFF" width="3.07" height="13.037"/>
+		<rect x="686.23" y="401.009" fill="#FFFFFF" width="3.07" height="15.426"/>
+    <animate attributeName="opacity" begin="0.0s" dur="1.8s" values="0.5;1.0;0.5" repeatCount="indefinite" />
+	</g>
+	<rect x="31.3" y="405.343" fill="#333333" width="542.126" height="11.657"/>
+	<g>
+		<rect x="554.514" y="412.661" fill="#FFFFFF" width="1.228" height="1.773"/>
+		<rect x="556.464" y="411.514" fill="#FFFFFF" width="1.228" height="2.92"/>
+		<rect x="558.414" y="410.367" fill="#FFFFFF" width="1.228" height="4.068"/>
+		<rect x="560.364" y="409.22" fill="#FFFFFF" width="1.228" height="5.215"/>
+		<rect x="562.314" y="408.264" fill="#FFFFFF" width="1.228" height="6.171"/>
+	</g>
+
+		<line fill="none" stroke="#999999" stroke-width="0.7087" stroke-miterlimit="10" x1="588.01" y1="411.699" x2="643.061" y2="411.699"/>
+</g>
+<path opacity="0.1" fill="#FFFFFF" d="M187.247,417H572l0.589-306l-209.086,0C325.306,175.606,248.833,305.956,187.247,417z"/>
+</svg>

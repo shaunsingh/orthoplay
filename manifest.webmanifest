@@ -1,0 +1,15 @@
+{
+  "name": "orthoplay",
+  "short_name": "orthoplay",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1a1a1a",
+  "theme_color": "#1a1a1a",
+  "icons": [
+    {
+      "src": "/assets/favicon/AppIcon144x144-ec9aec2e9b9d5c6c3187e38f06ae873f2c15364b69bc21febca562b78d3aafbf.png",
+      "sizes": "144x144",
+      "type": "image/png"
+    }
+  ]
+}

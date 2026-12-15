@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" id="lobby-wifi-win8" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 720 500" width="720" height="500" preserveAspectRatio="xMinYMin meet" xml:space="preserve">
+<path fill="#0D0D0D" stroke="#333333" stroke-width="0.6078" stroke-miterlimit="10" d="M603,97.475
+	c0-8.274-6.708-14.982-14.982-14.982H15.982C7.708,82.493,1,89.2,1,97.475V500h602V97.475z"/>
+<radialGradient id="SVGWFWN8_1_" cx="302" cy="473.0589" r="213.69" gradientUnits="userSpaceOnUse">
+	<stop  offset="0" style="stop-color:#A6A6A6"/>
+	<stop  offset="0.6451" style="stop-color:#9F9F9F"/>
+	<stop  offset="1" style="stop-color:#999999"/>
+</radialGradient>
+<rect x="1" y="446.118" fill="url(#SVGWFWN8_1_)" width="602" height="53.882"/>
+<linearGradient id="SVGWFWN8_2_" gradientUnits="userSpaceOnUse" x1="453.1443" y1="372.1558" x2="255.385" y2="65.0297">
+	<stop  offset="0" style="stop-color:#000000"/>
+	<stop  offset="1" style="stop-color:#4C4E4F"/>
+</linearGradient>
+<path fill="url(#SVGWFWN8_2_)" d="M171.206,446.118H603V97.475c0-8.274-6.708-14.982-14.982-14.982H380.397
+	C351.733,130.732,245.694,309.957,171.206,446.118z"/>
+<g>
+	<rect x="32" y="111" fill="#CCCCCC" width="539.89" height="305.302"/>
+	<path fill="none" stroke="#1A1A1A" stroke-width="0.4252" stroke-miterlimit="10" d="M535.599,119.893
+		c0.096-0.097,0.23-0.158,0.378-0.158c0.147,0,0.28,0.06,0.376,0.156"/>
+		<line fill="none" stroke="#999999" stroke-width="0.7087" stroke-miterlimit="10" x1="583.853" y1="356.12" x2="641.667" y2="356.12"/>
+	<g>
+		<rect x="669.471" y="357.121" fill="#FFFFFF" width="3.063" height="4.423"/>
+		<rect x="674.335" y="354.259" fill="#FFFFFF" width="3.063" height="7.285"/>
+		<rect x="679.199" y="351.398" fill="#FFFFFF" width="3.063" height="10.146"/>
+		<rect x="684.063" y="348.537" fill="#FFFFFF" width="3.063" height="13.007"/>
+		<rect x="688.927" y="346.153" fill="#FFFFFF" width="3.063" height="15.391"/>
+    <animate attributeName="opacity" begin="0.0s" dur="1.8s" values="0.5;1.0;0.5" repeatCount="indefinite" />
+	</g>
+	<g>
+		<rect x="531.425" y="111" width="41.164" height="306"/>
+		<g>
+			<path fill="#F2F2F2" d="M551.138,255.751l9.816-1.443v8.524h-9.816V255.751z M550.292,262.832v-6.957l-7.233,1.063v5.894H550.292
+				z M550.292,263.725h-7.233v5.941l7.233,1.063V263.725z M551.138,263.725v7.129l9.816,1.443v-8.571H551.138z"/>
+		</g>
+		<g>
+			<circle fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" cx="554.723" cy="163.713" r="5.765"/>
+			<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="543.526" y1="175.021" x2="550.712" y2="167.834"/>
+		</g>
+		<g>
+			<path fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" d="M552.005,221.707
+				c-4.048-0.461-7.192-3.898-7.192-8.069"/>
+			<path fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" d="M559.676,209.109
+				c0.871,1.294,1.38,2.852,1.38,4.53c0,3.127-1.768,5.842-4.359,7.199"/>
+			<path fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" d="M546.2,209.098
+				c1.459-2.16,3.931-3.581,6.734-3.581c1.29,0,2.51,0.301,3.593,0.836"/>
+			<circle fill="#F2F2F2" cx="556.697" cy="220.838" r="1.856"/>
+			<circle fill="#F2F2F2" cx="544.813" cy="213.639" r="1.856"/>
+			<circle fill="#F2F2F2" cx="556.527" cy="206.354" r="1.856"/>
+		</g>
+		<g>
+			<path fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" d="M548.282,301.902h8.589
+				c1.795,0,3.25,1.455,3.25,3.25v5.193c0,1.795-1.455,3.25-3.25,3.25h-8.589"/>
+			<rect x="543.893" y="304.9" fill="#F2F2F2" width="7.619" height="5.696"/>
+		</g>
+		<g>
+			<path fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" d="M557.984,355.293
+				c-0.031,3.301-2.731,5.952-6.032,5.922c-3.301-0.031-5.952-2.731-5.922-6.032c0.023-2.476,1.548-4.586,3.701-5.473
+				c0.718-0.296,1.506-0.456,2.331-0.448C555.363,349.291,558.014,351.992,557.984,355.293z"/>
+				<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="548.718" y1="347.237" x2="549.731" y2="349.709"/>
+				<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="544.025" y1="351.906" x2="546.488" y2="352.937"/>
+				<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="544.007" y1="358.526" x2="546.478" y2="357.513"/>
+				<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="548.675" y1="363.22" x2="549.706" y2="360.756"/>
+				<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="555.295" y1="363.238" x2="554.282" y2="360.766"/>
+				<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="559.989" y1="358.569" x2="557.525" y2="357.538"/>
+				<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="560.007" y1="351.949" x2="557.535" y2="352.962"/>
+				<line fill="none" stroke="#F2F2F2" stroke-width="1.3804" stroke-miterlimit="10" x1="555.339" y1="347.255" x2="554.307" y2="349.719"/>
+		</g>
+	</g>
+</g>
+<path opacity="0.1" fill="#FFFFFF" d="M187.247,417H572l0.589-306l-209.086,0C325.306,175.606,248.833,305.956,187.247,417z"/>
+</svg>

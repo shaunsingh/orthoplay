@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en" >
+  <head>
+    <meta charset="utf-8">
+    <title>orthoplay</title>
+    <meta name="description" content="" />
+    <meta name="author" content="Teenage Engineering" />
+
+    <meta name="HandheldFriendly" content="True" />
+    <meta name="MobileOptimized" content="320" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0, viewport-fit=cover" />
+
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="theme-color" content="#1a1a1a" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-title" content="orthoplay" />
+
+    <link rel="shortcut icon" type="image/x-icon" href="/assets/favicon/favicon-fb2bd6c4a74acd3f10b3429be85600a8e033bd492e8b7bdb9e2870731d8652d2.ico" />
+    <link rel="icon" type="image/x-icon" href="/assets/favicon/favicon-fb2bd6c4a74acd3f10b3429be85600a8e033bd492e8b7bdb9e2870731d8652d2.ico" />
+
+    <link rel="apple-touch-icon-precomposed" sizes="144x144" href="/assets/favicon/AppIcon144x144-ec9aec2e9b9d5c6c3187e38f06ae873f2c15364b69bc21febca562b78d3aafbf.png" />
+    <link rel="apple-touch-icon-precomposed" sizes="114x114" href="/assets/favicon/AppIcon114x114-bd362422b7d806b3b3e98db00adf08910a11618eb95bd333cb346c722275bcd7.png" />
+    <link rel="apple-touch-icon-precomposed" sizes="72x72" href="/assets/favicon/AppIcon72x72-f3b4780319ffed3b07fc34895d7649678cb3b81bbcc9e3f140ab5339438494c8.png" />
+    <link rel="apple-touch-icon-precomposed" href="/assets/favicon/AppIcon57x57-2386b6b7528aa39a360904e218ae954544d952dfbcd78db6036fe38ff372d4bc.png" />
+
+    <meta name="msapplication-TileImage" content="/assets/favicon/AppIcon144x144-ec9aec2e9b9d5c6c3187e38f06ae873f2c15364b69bc21febca562b78d3aafbf.png" />
+    <meta name="msapplication-TileColor" content="#191919" />
+
+    <script src="/assets/application.js?v=3d3e09125e1a"></script>
+    <link rel="stylesheet" media="all" href="/assets/application.css?v=a586478707f4" />
+  </head>
+  <body id="body">
+<script>
+  window.Raven = {
+    config: function() { return { install: function() {} }; },
+    setTagsContext: function() {},
+    setExtraContext: function() {},
+    captureMessage: function() {},
+    captureException: function() {}
+  };
+  window.boot_root          = true;
+  window.environment        = "prod";
+  window.te_id              = null;
+  window.speakers_list      = (function() {
+    var list = [];
+    try {
+      var saved = localStorage.getItem("orthoplay_last_ip");
+      if (saved) list.push(saved);
+    } catch (_e) {}
+    return list;
+  })();
+  window.speakers_revision_list = [];
+  window.authenticity_token = null;
+  window.remote_ip          = "lan";
+  window.heroku_rev         = "nyoom-patched";
+</script>
+  </body>
+</html>
